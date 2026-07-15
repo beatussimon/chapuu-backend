@@ -128,11 +128,20 @@ CORS_ALLOWED_ORIGINS = [
     for origin in os.environ.get('CORS_ALLOWED_ORIGINS', 'http://localhost:5173').split(',')
     if origin.strip()
 ]
+if not DEBUG:
+    for domain in ['https://chapuu.com', 'https://www.chapuu.com']:
+        if domain not in CORS_ALLOWED_ORIGINS:
+            CORS_ALLOWED_ORIGINS.append(domain)
+
 CSRF_TRUSTED_ORIGINS = [
     origin.strip()
     for origin in os.environ.get('CSRF_TRUSTED_ORIGINS', 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:8001').split(',')
     if origin.strip()
 ]
+if not DEBUG:
+    for domain in ['https://chapuu.com', 'https://www.chapuu.com']:
+        if domain not in CSRF_TRUSTED_ORIGINS:
+            CSRF_TRUSTED_ORIGINS.append(domain)
 
 # Security settings for production
 USE_X_FORWARDED_HOST = True
