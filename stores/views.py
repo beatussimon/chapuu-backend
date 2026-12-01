@@ -486,6 +486,54 @@ class StoreViewSet(viewsets.ModelViewSet):
             'star_counts': star_counts
         })
 
+    @action(detail=True, methods=['get'])
+    def delivery_rate(self, request, pk=None):
+        store = self.get_object()
+        lat = request.query_params.get('lat')
+        lng = request.query_params.get('lng')
+        distance = request.query_params.get('distance')
+        
+        dist_val = None
+        if distance:
+            try:
+                dist_val = float(distance)
+            except (ValueError, TypeError):
+                pass
+        elif lat and lng and store.latitude and store.longitude:
+            try:
+                from stores.geo_utils import haversine_km
+                dist_val = haversine_km(float(store.latitude), float(store.longitude), float(lat), float(lng))
+            except (ValueError, TypeError):
+                pass
+
+        if dist_val is None:
+            return Response({'has_rate': False, 'delivery_fee': None, 'distance_km': None})
+
+        bracket = round(dist_val * 2) / 2
+        from stores.models import StoreDeliveryDistanceRate
+        rates = StoreDeliveryDistanceRate.objects.filter(store=store).order_by('distance_km')
+        if not rates.exists():
+            base_fee = float(store.base_delivery_fee) if store.base_delivery_fee and float(store.base_delivery_fee) > 0 else None
+            return Response({
+                'has_rate': base_fee is not None,
+                'delivery_fee': base_fee,
+                'distance_km': round(dist_val, 2),
+                'source': 'base' if base_fee is not None else 'none'
+            })
+
+        closest_rate = min(rates, key=lambda r: abs(float(r.distance_km) - bracket))
+        if abs(float(closest_rate.distance_km) - bracket) <= 2.5:
+            return Response({
+                'has_rate': True,
+                'delivery_fee': float(closest_rate.fee),
+                'distance_km': round(dist_val, 2),
+                'bracket_km': float(closest_rate.distance_km),
+                'sample_orders_count': closest_rate.sample_orders_count,
+                'source': 'history'
+            })
+
+        return Response({'has_rate': False, 'delivery_fee': None, 'distance_km': round(dist_val, 2)})
+
 class SystemSupportConfigViewSet(viewsets.ViewSet):
     permission_classes = [permissions.AllowAny]
 

@@ -311,3 +311,22 @@ class ApplicationDocument(models.Model):
 
     def __str__(self):
         return f"Photo for Application #{self.application_id}"
+
+
+class StoreDeliveryDistanceRate(models.Model):
+    """
+    Stores actual historical and configured delivery fees set by the seller based on distance.
+    Enables automatic self-improving delivery fee estimation without guessing or hardcoded fake numbers.
+    """
+    store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name='delivery_distance_rates')
+    distance_km = models.DecimalField(max_digits=5, decimal_places=1, help_text="Distance bracket in km (e.g. 1.0, 2.5, 5.0)")
+    fee = models.DecimalField(max_digits=10, decimal_places=2, help_text="Delivery fee in TSh set by merchant")
+    sample_orders_count = models.PositiveIntegerField(default=1, help_text="Number of completed orders at this distance bracket")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('store', 'distance_km')
+        ordering = ['distance_km']
+
+    def __str__(self):
+        return f"{self.store.name} - {self.distance_km}km: TSh {self.fee}"

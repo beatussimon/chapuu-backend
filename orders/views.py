@@ -499,6 +499,11 @@ class OrderViewSet(viewsets.ModelViewSet):
             order.total_amount = items_subtotal + new_fee
             order.delivery_fee_status = 'AGREED'
             order.save(update_fields=['delivery_fee', 'total_amount', 'delivery_fee_status'])
+            try:
+                from stores.geo_utils import record_store_delivery_rate
+                record_store_delivery_rate(order.store, order.delivery_latitude, order.delivery_longitude, order.delivery_fee)
+            except Exception:
+                pass
             OrderStateMachine.emit_update(order)
             
         return Response({
@@ -538,6 +543,11 @@ class OrderViewSet(viewsets.ModelViewSet):
                     order.total_amount = items_subtotal + order.delivery_fee
                     order.delivery_fee_status = 'AGREED'
                     order.save(update_fields=['delivery_fee', 'total_amount', 'delivery_fee_status'])
+                    try:
+                        from stores.geo_utils import record_store_delivery_rate
+                        record_store_delivery_rate(order.store, order.delivery_latitude, order.delivery_longitude, order.delivery_fee)
+                    except Exception:
+                        pass
 
             updated_order = OrderStateMachine.transition_order(order, new_state, notes="Manual advance.", performed_by=user)
             

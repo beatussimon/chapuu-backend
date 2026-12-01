@@ -52,3 +52,36 @@ def filter_by_radius(stores_with_distance, radius_km):
     except (TypeError, ValueError):
         return stores_with_distance
     return [s for s in stores_with_distance if s.distance_km is not None and s.distance_km <= radius_km]
+
+def record_store_delivery_rate(store, customer_lat, customer_lng, fee):
+    """
+    Record or update historical delivery fee for a store at a given distance bracket.
+    Self-improving: enables automatic accurate delivery rates without guessing.
+    """
+    if not store or fee is None:
+        return
+    try:
+        if float(fee) <= 0:
+            return
+    except (TypeError, ValueError):
+        return
+
+    if not customer_lat or not customer_lng or not store.latitude or not store.longitude:
+        return
+    try:
+        dist = haversine_km(float(store.latitude), float(store.longitude), float(customer_lat), float(customer_lng))
+        if dist is None:
+            return
+        bracket = round(dist * 2) / 2  # round to nearest 0.5 km
+        from stores.models import StoreDeliveryDistanceRate
+        rate_obj, created = StoreDeliveryDistanceRate.objects.get_or_create(
+            store=store,
+            distance_km=bracket,
+            defaults={'fee': fee, 'sample_orders_count': 1}
+        )
+        if not created:
+            rate_obj.fee = fee
+            rate_obj.sample_orders_count += 1
+            rate_obj.save(update_fields=['fee', 'sample_orders_count', 'updated_at'])
+    except Exception:
+        pass
