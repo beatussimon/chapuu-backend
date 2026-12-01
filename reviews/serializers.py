@@ -10,9 +10,11 @@ class StoreReviewSerializer(serializers.ModelSerializer):
     delivery_location = serializers.SerializerMethodField()
     fulfillment_mode = serializers.SerializerMethodField()
 
+    product_name = serializers.CharField(source='product.name', read_only=True)
+
     class Meta:
         model = StoreReview
-        fields = ['id', 'store', 'customer', 'customer_username', 'customer_name', 'customer_profile_picture', 'order', 'items_reviewed', 'customer_phone', 'delivery_location', 'fulfillment_mode', 'rating', 'comment', 'created_at']
+        fields = ['id', 'store', 'customer', 'customer_username', 'customer_name', 'customer_profile_picture', 'order', 'product', 'product_name', 'items_reviewed', 'customer_phone', 'delivery_location', 'fulfillment_mode', 'rating', 'comment', 'created_at']
         read_only_fields = ['customer', 'created_at']
 
     def validate_comment(self, value):

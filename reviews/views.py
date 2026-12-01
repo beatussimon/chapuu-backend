@@ -14,10 +14,19 @@ class StoreReviewViewSet(viewsets.ModelViewSet):
     pagination_class = StoreReviewPagination
 
     def get_queryset(self):
+        from django.db.models import Q
+        product_id = self.request.query_params.get('product', None)
         store_id = self.request.query_params.get('store', None)
-        if store_id is not None:
-            return StoreReview.objects.filter(store__id=store_id).order_by('-created_at')
-        return StoreReview.objects.all().order_by('-created_at')
+        
+        queryset = StoreReview.objects.all()
+        if product_id is not None:
+            queryset = queryset.filter(
+                Q(product__id=product_id) | Q(order__items__product__id=product_id)
+            ).distinct()
+        elif store_id is not None:
+            queryset = queryset.filter(store__id=store_id)
+            
+        return queryset.order_by('-created_at')
 
     def perform_create(self, serializer):
         # Auto-assign customer
