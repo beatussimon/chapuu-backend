@@ -91,7 +91,7 @@ class BillboardStatsViewSet(viewsets.ViewSet):
                 for p in popular_raw:
                     p.distance_km = store_dist_map.get(p.store_id, None)
                 popular_dishes = [serialize_food_item(p, request) for p in popular_raw]
-                    
+                
                 # Quick bites (prep time <= 15 mins)
                 quick_raw = list(products_qs.filter(estimated_prep_time_minutes__gt=0, estimated_prep_time_minutes__lte=15).order_by('estimated_prep_time_minutes', 'id')[:8])
                 if not quick_raw:
@@ -105,7 +105,7 @@ class BillboardStatsViewSet(viewsets.ViewSet):
                 for p in highly_raw:
                     p.distance_km = store_dist_map.get(p.store_id, None)
                 highly_rated = [serialize_food_item(p, request) for p in highly_raw]
-                
+
                 top_stores_data = []
                 for store in top_stores:
                     completed_orders = Order.objects.filter(store=store, state=Order.State.COMPLETED).count()
@@ -117,7 +117,7 @@ class BillboardStatsViewSet(viewsets.ViewSet):
                         'distance_km': getattr(store, 'distance_km', None),
                         'image_url': request.build_absolute_uri(store.image.url) if store.image else None
                     })
-                    
+
                 return Response({
                     'metrics': {
                         'total_stores': total_stores,
@@ -131,7 +131,7 @@ class BillboardStatsViewSet(viewsets.ViewSet):
                 })
             except (ValueError, TypeError):
                 pass
-                
+
         # Global stats fallback
         top_stores = Store.objects.filter(is_active=True).annotate(
             completed_orders=Count('orders', filter=models.Q(orders__state=Order.State.COMPLETED))
@@ -147,7 +147,7 @@ class BillboardStatsViewSet(viewsets.ViewSet):
                 'distance_km': None,
                 'image_url': request.build_absolute_uri(store.image.url) if store.image else None
             })
-        
+
         products_base = Product.objects.select_related('store', 'stock').prefetch_related('recipe_ingredients__ingredient__stock').filter(
             is_active=True,
             store__is_active=True
