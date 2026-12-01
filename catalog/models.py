@@ -5,8 +5,16 @@ from config.image_utils import compress_image
 class Category(models.Model):
     store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name='categories', null=True, blank=True)
     name = models.CharField(max_length=100)
+    parent = models.ForeignKey('self', on_delete=models.CASCADE, null=True, blank=True, related_name='subcategories')
+    icon = models.CharField(max_length=50, blank=True, default='')
+    is_system = models.BooleanField(default=False)
+
+    class Meta:
+        verbose_name_plural = 'Categories'
 
     def __str__(self):
+        if self.parent:
+            return f"{self.parent.name} > {self.name}"
         return self.name
 
 class Product(models.Model):
@@ -27,6 +35,7 @@ class Product(models.Model):
     requires_inventory = models.BooleanField(default=False)
     requires_kitchen = models.BooleanField(default=False)
     estimated_prep_time_minutes = models.PositiveIntegerField(default=0)
+    options = models.JSONField(default=list, blank=True, help_text="Configurable option groups, e.g. sauces, sides, seasoning")
     
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)

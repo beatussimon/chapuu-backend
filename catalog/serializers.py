@@ -15,7 +15,7 @@ class ProductSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'store', 'store_id', 'category', 'category_name', 'name', 'description',
             'price', 'image', 'image_url', 'image2', 'image2_url', 'requires_inventory', 'requires_kitchen',
-            'estimated_prep_time_minutes', 'is_active', 'created_at',
+            'estimated_prep_time_minutes', 'options', 'is_active', 'created_at',
             'stock_quantity', 'computed_is_available'
         ]
 
@@ -58,16 +58,61 @@ class ProductSerializer(serializers.ModelSerializer):
                 return False
         return True
 
+class SubcategorySerializer(serializers.ModelSerializer):
+    product_count = serializers.SerializerMethodField()
+    image_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Category
+        fields = ['id', 'name', 'icon', 'parent', 'is_system', 'product_count', 'image_url']
+
+    def get_product_count(self, obj):
+        return obj.products.filter(is_active=True).count()
+
+    def get_image_url(self, obj):
+        first_prod = obj.products.filter(is_active=True).exclude(image='').exclude(image__isnull=True).first()
+        if first_prod and first_prod.image:
+            request = self.context.get('request')
+            if request:
+                return request.build_absolute_uri(first_prod.image.url)
+            return first_prod.image.url
+        return None
+
 class CategorySerializer(serializers.ModelSerializer):
     product_count = serializers.SerializerMethodField()
+    image_url = serializers.SerializerMethodField()
+    subcategories = serializers.SerializerMethodField()
     store = serializers.PrimaryKeyRelatedField(queryset=Store.objects.all(), required=False, allow_null=True)
 
     class Meta:
         model = Category
         fields = '__all__'
 
+    def get_subcategories(self, obj):
+        children = obj.subcategories.all().order_by('id')
+        if children.exists():
+            return SubcategorySerializer(children, many=True, context=self.context).data
+        return []
+
     def get_product_count(self, obj):
-        return obj.products.filter(is_active=True).count()
+        direct_count = obj.products.filter(is_active=True).count()
+        subcat_count = Product.objects.filter(category__parent=obj, is_active=True).count()
+        return direct_count + subcat_count
+
+    def get_image_url(self, obj):
+        first_prod = obj.products.filter(is_active=True).exclude(image='').exclude(image__isnull=True).first()
+        if first_prod and first_prod.image:
+            request = self.context.get('request')
+            if request:
+                return request.build_absolute_uri(first_prod.image.url)
+            return first_prod.image.url
+        subcat_prod = Product.objects.filter(category__parent=obj, is_active=True).exclude(image='').exclude(image__isnull=True).first()
+        if subcat_prod and subcat_prod.image:
+            request = self.context.get('request')
+            if request:
+                return request.build_absolute_uri(subcat_prod.image.url)
+            return subcat_prod.image.url
+        return None
 
 class InventoryStockSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source='product.name', read_only=True)
