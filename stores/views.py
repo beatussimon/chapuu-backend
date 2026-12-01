@@ -244,6 +244,10 @@ class StoreViewSet(viewsets.ModelViewSet):
             is_active_only = not (user and user.is_authenticated and (user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser))
             
             matched_category_ids = list(Category.objects.filter(name__icontains=search).values_list('id', flat=True))
+            # Include child subcategories of matched parents and parent of matched children
+            subcat_ids = list(Category.objects.filter(parent_id__in=matched_category_ids).values_list('id', flat=True))
+            parent_ids = list(Category.objects.filter(id__in=matched_category_ids, parent__isnull=False).values_list('parent_id', flat=True))
+            all_cat_ids = list(set(matched_category_ids + subcat_ids + parent_ids))
             
             # Base Store query for matching IDs
             store_filter_qs = Store.objects.all()
@@ -255,7 +259,7 @@ class StoreViewSet(viewsets.ModelViewSet):
             ).values_list('id', flat=True))
             
             category_store_ids = list(Category.objects.filter(
-                id__in=matched_category_ids
+                id__in=all_cat_ids
             ).exclude(store__isnull=True).values_list('store_id', flat=True))
             
             # Base Product query for matching IDs
@@ -266,7 +270,7 @@ class StoreViewSet(viewsets.ModelViewSet):
             product_store_ids = list(product_filter_qs.filter(
                 Q(name__icontains=search) |
                 Q(description__icontains=search) |
-                Q(category_id__in=matched_category_ids)
+                Q(category_id__in=all_cat_ids)
             ).values_list('store_id', flat=True))
             
             matched_store_ids = set(direct_store_ids + category_store_ids + product_store_ids)
@@ -293,7 +297,7 @@ class StoreViewSet(viewsets.ModelViewSet):
             from stores.geo_utils import annotate_distances, filter_by_radius
             stores_list = annotate_distances(queryset, lat, lng)
             radius = request.query_params.get('radius')
-            if radius:
+            if radius and str(radius).lower() not in ['any', 'all', 'none', '']:
                 stores_list = filter_by_radius(stores_list, radius)
             
             page = self.paginate_queryset(stores_list)
