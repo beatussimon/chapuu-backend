@@ -701,6 +701,7 @@ class ReverseGeocodeProxyTests(TestCase):
         url = reverse('order-reverse-geocode')
         response = self.client.get(url, {'lat': '-6.827', 'lon': '39.2675'})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertNotIn(b"Connection timed out", response.content)
         self.assertTrue(response.data.get('fallback'))
         self.assertIn("Location:", response.data.get('display_name'))
 

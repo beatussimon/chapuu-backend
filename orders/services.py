@@ -199,7 +199,7 @@ class OrderStateMachine:
             # Real-time failures should never crash the main transaction
             import logging
             logger = logging.getLogger(__name__)
-            logger.error(f"Real-time broadcast failed for Order #{order.id}: {str(e)}")
+            logger.error(f"Real-time broadcast failed for Order #{order.id}: {type(e).__name__}")
 
         # Send push notification for significant state changes to the customer
         if order.customer_id and order.state in [Order.State.PREPARING, Order.State.READY, Order.State.OUT_FOR_DELIVERY]:
@@ -257,4 +257,4 @@ class OrderStateMachine:
         except Exception as e:
             import logging
             logger = logging.getLogger(__name__)
-            logger.error(f"Bulk real-time broadcast failed for Store #{store_id}: {str(e)}")
+            logger.error(f"Bulk real-time broadcast failed for Store #{store_id}: {type(e).__name__}")

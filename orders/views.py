@@ -9,11 +9,18 @@ from orders.staff import STAFF_STATES, staff_queue
 from orders.services import OrderStateMachine
 from payments.models import Payment
 from stores.services import KitchenEngine
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError as ModelValidationError
 import logging
 from config.pagination import StandardPagination
 
 logger = logging.getLogger(__name__)
+
+def order_error(exc):
+    if isinstance(exc, ModelValidationError):
+        return "; ".join(exc.messages)
+    logger.warning("Order update failed (%s)", type(exc).__name__)
+    return "Unable to update this order. Refresh and check its current status."
+
 
 class OrderViewSet(viewsets.ModelViewSet):
     """
@@ -306,7 +313,7 @@ class OrderViewSet(viewsets.ModelViewSet):
             OrderStateMachine.transition_order(order, Order.State.CANCELLED, notes="Cancelled via API.", performed_by=request.user)
             return Response({"status": "order cancelled"})
         except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": order_error(e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=['post'], url_path='confirm_delivery', permission_classes=[permissions.IsAuthenticated])
     def confirm_delivery(self, request, pk=None):
@@ -525,7 +532,7 @@ class OrderViewSet(viewsets.ModelViewSet):
                     order = OrderStateMachine.transition_order(order, Order.State.READY, notes="All kitchen items finished.", performed_by=request.user)
             return Response({"status": "Item marked ready", "order_state": order.state})
         except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": order_error(e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=False, methods=['get'], permission_classes=[permissions.IsAuthenticated])
     def reverse_geocode(self, request):
@@ -568,8 +575,8 @@ class OrderViewSet(viewsets.ModelViewSet):
             # If throttled (429) or service down, fallback to raw coordinates
             return Response({"display_name": f"Location: {lat_raw}, {lon_raw}", "fallback": True})
             
-        except Exception as e:
-            return Response({"display_name": f"Location: {lat_raw}, {lon_raw}", "fallback": True, "error": str(e)})
+        except Exception:
+            return Response({"display_name": f"Location: {lat_raw}, {lon_raw}", "fallback": True})
 
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated])
     def renegotiate_delivery_fee(self, request, pk=None):
@@ -677,7 +684,7 @@ class OrderViewSet(viewsets.ModelViewSet):
                 
             return Response({"status": "State advanced", "order_state": updated_order.state})
         except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": order_error(e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated])
     def bulk_advance_state(self, request):
@@ -731,7 +738,7 @@ class OrderViewSet(viewsets.ModelViewSet):
 
                 processed_ids.append(oid)
             except Exception as e:
-                errors.append(f"Order #{oid}: {str(e)}")
+                errors.append(f"Order #{oid}: {order_error(e)}")
 
         if processed_ids and store_id:
             OrderStateMachine.emit_bulk_update(processed_ids, new_state, store_id)

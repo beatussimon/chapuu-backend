@@ -116,6 +116,8 @@ services:
     - --timeout-keep-alive
     - '5'
     - --no-access-log
+    - --log-level
+    - warning
     volumes:
     - media_files:/app/media
     - static_files:/app/staticfiles

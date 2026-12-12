@@ -58,6 +58,10 @@ def build(repo, sha, tag, scratch):
     export_tree(repo, sha if repo == BACK else sha + ":apps/web", context)
     run("docker", "build", "--platform=linux/amd64", "--label",
         f"org.opencontainers.image.revision={sha}", "-t", tag, "-f", "Dockerfile.prod", ".", cwd=context)
+    metadata = output("docker", "image", "inspect", "--format",
+                      '{{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}', tag)
+    if metadata != f"linux/amd64 {sha}":
+        raise SystemExit(f"Unexpected platform or revision for {tag}")
 
 
 def main():
@@ -104,7 +108,7 @@ def main():
             host = (BACK.parent / ".chapuu-host").read_text().strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]+", host):
             raise SystemExit("Set CHAPUU_HOST to the approved production host")
-        ssh = ["ssh", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15",
+        ssh = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15",
                "-o", "IdentitiesOnly=yes", "-i", str(Path.home()/".ssh/LightsailDefaultKey-ap-south-1-chapuu.pem"),
                "ubuntu@" + host]
         archive = scratch / "images.tar.gz"
@@ -122,7 +126,7 @@ def main():
         remote = (f"set -eu; cd {ROOT}; test \"$(uname -m)\" = x86_64; "
                   "for repo in chapuu-backend chapuu-web-frontend; do "
                   "test \"$(git -C $repo branch --show-current)\" = master; "
-                  "git -C $repo diff --quiet; git -C $repo diff --cached --quiet; done; "
+                  "changes=$(git -C $repo status --porcelain --untracked-files=all); test -z \"$changes\"; done; "
                   "./pull.sh; "
                   f"test \"$(git -C chapuu-backend rev-parse HEAD)\" = {api}; "
                   f"test \"$(git -C chapuu-web-frontend rev-parse HEAD)\" = {web}")

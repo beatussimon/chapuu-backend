@@ -15,8 +15,9 @@ test "$(stat -c %a traefik/letsencrypt/acme.json)" = 600
 verify_checkout() {
     test "$(git -C "$1" rev-parse HEAD)" = "$2"
     test "$(git -C "$1" branch --show-current)" = master
-    git -C "$1" diff --quiet
-    git -C "$1" diff --cached --quiet
+    local changes
+    changes=$(git -C "$1" status --porcelain --untracked-files=all)
+    test -z "$changes"
 }
 verify_checkout .. "$1"
 verify_checkout ../../chapuu-web-frontend "$2"
@@ -30,7 +31,7 @@ cat >"$bundle"
 printf '%s  %s\n' "$3" "$bundle" | sha256sum -c -
 dk load -i "$bundle"
 for tag in "chapuu-backend:$1" "chapuu-web:$2"; do
-    test "$(dk image inspect --format '{{.Architecture}}' "$tag")" = amd64
+    test "$(dk image inspect --format '{{.Os}}/{{.Architecture}}' "$tag")" = linux/amd64
     test "$(dk image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$tag")" = "$(cut -d: -f2 <<<"$tag")"
 done
 # All service images, including infrastructure, must already exist on this host.

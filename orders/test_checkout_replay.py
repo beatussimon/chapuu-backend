@@ -10,6 +10,21 @@ from users.models import User
 
 
 class CheckoutReplayTests(TestCase):
+    def test_last_units_cannot_be_sold_twice(self):
+        from catalog.models import InventoryStock
+        self.item.requires_inventory = True
+        self.item.requires_kitchen = False
+        self.item.save()
+        stock, _ = InventoryStock.objects.update_or_create(product=self.item, defaults={"quantity": 2})
+        self.assertEqual(self.submit(2).status_code, 201)
+        self.assertEqual(self.submit(2).status_code, 200)
+        self.client.credentials(HTTP_IDEMPOTENCY_KEY='43d7a440-e595-4cc1-aac6-7878333a921d')
+        self.assertEqual(self.submit(1).status_code, 400)
+        stock.refresh_from_db()
+        self.assertEqual(stock.quantity, 0)
+        self.assertEqual(Order.objects.count(), 1)
+        self.assertEqual(Payment.objects.count(), 1)
+
     def setUp(self):
         self.customer = User.objects.create_user(username='replay-buyer')
         self.owner = User.objects.create_user(username='replay-seller', role='SELLER')

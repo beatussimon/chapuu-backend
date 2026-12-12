@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from django.utils import timezone
 from django.db import connection, transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from rest_framework import serializers
 
 from catalog.models import InventoryStock, Product, RecipeIngredient
@@ -325,6 +325,15 @@ class OrderSerializer(serializers.ModelSerializer):
 
         if not direct_quantities and not ingredient_quantities:
             return
+
+        # One packaged item needs only one conditional write. PostgreSQL rechecks
+        # the predicate after a concurrent update. Keep detailed errors below.
+        if len(direct_quantities) == 1 and not ingredient_quantities:
+            pk, required = next(iter(direct_quantities.items()))
+            if InventoryStock.objects.filter(product_id=pk, quantity__gte=required).update(
+                quantity=F("quantity") - required
+            ):
+                return
 
         # Lock all stock rows in one consistent order, including shared recipe ingredients.
         stocks = list(InventoryStock.objects.select_for_update().filter(
