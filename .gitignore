@@ -46,3 +46,19 @@ error.log
 error_trace.log
 traceback.txt
 e2e_error.txt
+
+# Local secrets, certificates and machine-specific artifacts
+.env*
+!.env.example
+*.pem
+*.p12
+*.pfx
+*.key
+*.ppk
+**/letsencrypt/
+**/acme.json
+*.original.jsx
+*Zone.Identifier
+*.tar.gz
+*.sql
+*.dump
