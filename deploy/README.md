@@ -19,6 +19,12 @@ Use `CHAPUU_HOST` or the private sibling file `.chapuu-host` in the local worksp
 5. During activation the server verifies the compressed image hash, revision labels and CPU architecture. It backs up PostgreSQL, media and runtime state locally, tags the prior images for recovery, pauses background workers and starts the new stack with `--no-build --pull never`. Only the backend entrypoint migrates. A failed activation can leave workers stopped. Inspect the failing service before resuming. Do not run another migration process in parallel.
 6. Check HTTPS, the health endpoint, logins, permissioned receipt views, checkout confirmation, inventory, kitchen WebSockets, queue processing and scheduled jobs. Check PostgreSQL sessions and lock waits, Redis memory and eviction counts, 429/503 rates, worker restarts, CPU credits, available memory and swap activity. The server records the verified revision pair in ~/.chapuu-current. Export those two variables before subsequent Compose commands. Never print a fully interpolated Compose configuration.
 
+### One-time migration of the legacy certificate
+
+Only after the encrypted off-host restore rehearsal, capacity checks, maintenance approval and drift review have passed, use `python3 deploy/release.py deploy --migrate-acme` for the original legacy pair. Review and back up the three untracked YAML files and both source changes first. Only the populated certificate may still differ from the legacy checkout. Keep the verified six-file drift backup in its original protected location.
+
+The driver verifies the empty Git placeholder, live bind mount, drift checksums and exact baseline revisions. It restricts the runtime file to mode 0600, then renames the mounted directory within the same filesystem. Traefik keeps its original directory inode. Git restores only the empty placeholder before the existing pull launcher runs. The driver returns the mounted directory to its original path on success or ordinary failure and checks file identity, ownership and contents before activation. Never restart the proxy during this transition. In the event of an abrupt host shutdown, locate the protected runtime directory under the operator home, verify its checksum and confirm the mount path before restarting anything. Stop on partial pulls and reconcile the revision pair. Subsequent releases use the ordinary deploy command.
+
 ## Recovery
 
 - Before services change, leave running containers in place on a failed check. Preserve the archive and deployment logs privately for investigation.

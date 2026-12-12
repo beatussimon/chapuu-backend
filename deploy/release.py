@@ -64,10 +64,93 @@ def build(repo, sha, tag, scratch):
         raise SystemExit(f"Unexpected platform or revision for {tag}")
 
 
+def pull_command(api, web, migrate_acme=False):
+    """Only the reviewed legacy pair can enter the one-time bind mount transition."""
+    before = f"set -eu; cd {ROOT}; test \"$(uname -m)\" = x86_64; " + r"""
+cert=deploy/traefik/letsencrypt/acme.json
+live=chapuu-backend/$cert
+check_tree() {
+    test "$(git -C "$1" branch --show-current)" = master
+    changes=$(git -C "$1" status --porcelain --untracked-files=all)
+    test "$changes" = "$2"
+}
+check_tree chapuu-web-frontend ""
+"""
+    if migrate_acme:
+        before += r"""
+original_mask=$(umask)
+umask 077
+exec 9>"$HOME/.chapuu-deploy.lock"
+flock -n 9
+test "$(git -C chapuu-backend rev-parse HEAD)" = 06bb31b3097e59bd9ff0e4cc45f56db5020b6dc9
+test "$(git -C chapuu-web-frontend rev-parse HEAD)" = c6f3ad0d561ed4dbce2930d8aa1d669b3f9663ea
+check_tree chapuu-backend " M $cert"
+test "$(git -C chapuu-backend cat-file -s HEAD:$cert)" = 0
+test -f "$live" && test ! -L "$live" || exit 1
+test -s "$live"
+dir=$(dirname "$live")
+test "$(realpath "$dir")" = "$PWD/$dir"
+test "$(ls -A "$dir")" = acme.json
+test "$(stat -c %d "$dir")" = "$(stat -c %d "$HOME")"
+mount=$(sudo -n docker inspect deploy-traefik-1 --format '{{range .Mounts}}{{if eq .Destination "/letsencrypt"}}{{.Type}}:{{.Source}}{{end}}{{end}}')
+test "$mount" = "bind:$PWD/$dir"
+set -- "$HOME"/chapuu-drift.*
+test "$#" = 1
+(cd "$1"; sha256sum --status -c SHA256SUMS)
+cmp -s "$1/acme.json" "$live"
+saved=$(mktemp -d "$HOME/chapuu-acme.XXXXXXXX")
+install -m 600 "$live" "$saved/verified"
+cmp -s "$saved/verified" "$live"
+identity=$(stat -c '%d:%i:%u:%g' "$live")
+chmod 600 "$live"
+# A bind mount follows the original directory inode throughout the pull.
+restore_live() {
+    if test -d "$saved/runtime"; then
+        if test -e "$dir"; then mv -T "$dir" "$saved/placeholder"; fi
+        mv -T "$saved/runtime" "$dir"
+    fi
+}
+trap restore_live EXIT
+trap 'exit 1' HUP INT TERM
+mv -T "$dir" "$saved/runtime"
+umask "$original_mask"
+git -C chapuu-backend restore --source=HEAD --worktree -- "$cert"
+check_tree chapuu-backend ""
+./pull.sh
+restore_live
+trap - EXIT HUP INT TERM
+test "$(stat -c '%d:%i:%u:%g' "$live")" = "$identity"
+cmp -s "$saved/verified" "$live"
+git -C chapuu-backend check-ignore -q -- "$cert"
+"""
+    else:
+        before += r"""
+check_tree chapuu-backend ""
+tracked=$(git -C chapuu-backend ls-files -- "$cert")
+test -z "$tracked"
+sudo -n test -s "$live"
+test "$(stat -c %a "$live")" = 600
+./pull.sh
+"""
+    return before + r"""
+check_tree chapuu-backend ""
+check_tree chapuu-web-frontend ""
+tracked=$(git -C chapuu-backend ls-files -- "$cert")
+test -z "$tracked"
+sudo -n test -s "$live"
+test "$(stat -c %a "$live")" = 600
+""" + (f'test "$(git -C chapuu-backend rev-parse HEAD)" = {api}; '
+       f'test "$(git -C chapuu-web-frontend rev-parse HEAD)" = {web}')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["check", "push", "deploy"], default="check", nargs="?")
+    parser.add_argument("--migrate-acme", action="store_true",
+                        help="Legacy bind mount only, after verified off-host recovery and drift review")
     args = parser.parse_args()
+    if args.migrate_acme and args.action != "deploy":
+        parser.error("--migrate-acme requires deploy")
     if Path(ROOT).exists() or os.environ.get("SSH_CONNECTION"):
         raise SystemExit("Launch from the local workstation only")
     if args.action == "deploy":
@@ -128,18 +211,7 @@ def main():
                 checksum.update(chunk)
             digest = checksum.hexdigest()
         # No shell scripts or source travel over stdin. The receiver comes from GitHub.
-        remote = (f"set -eu; cd {ROOT}; test \"$(uname -m)\" = x86_64; "
-                  "for repo in chapuu-backend chapuu-web-frontend; do "
-                  "test \"$(git -C $repo branch --show-current)\" = master; "
-                  "changes=$(git -C $repo status --porcelain --untracked-files=all); test -z \"$changes\"; done; "
-                  "cert=deploy/traefik/letsencrypt/acme.json; "
-                  "tracked=$(git -C chapuu-backend ls-files -- \"$cert\"); "
-                  "test -z \"$tracked\" || { echo 'Reconcile tracked ACME state before release' >&2; exit 1; }; "
-                  "sudo -n test -s \"chapuu-backend/$cert\"; "
-                  "test \"$(stat -c %a chapuu-backend/$cert)\" = 600; "
-                  "./pull.sh; "
-                  f"test \"$(git -C chapuu-backend rev-parse HEAD)\" = {api}; "
-                  f"test \"$(git -C chapuu-web-frontend rev-parse HEAD)\" = {web}")
+        remote = pull_command(api, web, args.migrate_acme)
         run(*ssh, remote, stdin=subprocess.DEVNULL)
         with archive.open("rb") as stream:
             run(*ssh, f"cd {ROOT}/chapuu-backend/deploy && bash activate.sh {api} {web} {digest}",

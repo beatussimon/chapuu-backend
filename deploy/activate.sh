@@ -22,7 +22,8 @@ verify_checkout() {
 verify_checkout .. "$1"
 verify_checkout ../../chapuu-web-frontend "$2"
 dk() { sudo -n docker "$@"; }
-dc() { dk compose -p deploy -f docker-compose.prod.yml "$@"; }
+# sudo filters exported variables on this host. Pass only the validated revisions.
+dc() { sudo -n BACKEND_REV="$BACKEND_REV" WEB_REV="$WEB_REV" docker compose -p deploy -f docker-compose.prod.yml "$@"; }
 dc config --quiet
 test "$(df -Pk "$HOME" | awk 'NR==2 {print $4}')" -gt 4194304
 bundle=$(mktemp "$HOME/.chapuu-images.XXXXXXXX")
