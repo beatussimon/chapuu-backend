@@ -45,7 +45,12 @@ def checkout_rows(query):
     """Hold catalog data stable while allowing other buyers to read the same rows."""
     if connection.vendor != 'postgresql':
         return list(query.select_for_update())
-    sql, params = query.query.sql_with_params()
+    from django.core.exceptions import EmptyResultSet
+    try:
+        sql, params = query.query.sql_with_params()
+    except EmptyResultSet:
+        # Settling a fully prepaid table can legitimately have no new products.
+        return []
     return list(query.model.objects.raw(sql + ' FOR SHARE', params))
 
 

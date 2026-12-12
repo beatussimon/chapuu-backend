@@ -60,9 +60,9 @@ class CheckoutReplayTests(TestCase):
             url = result.data['payment_receipt']
             for user in [self.customer, self.owner]:
                 self.client.force_authenticate(user)
-                from contextlib import closing
-                with closing(self.client.get(url)) as response:
-                    self.assertEqual(response.status_code, 200)
-                    self.assertEqual(response['Cache-Control'], 'private, no-store')
-                    self.assertEqual(b''.join(response.streaming_content), b'GIF89a')
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response['Cache-Control'], 'private, no-store')
+                # Django's test client closes a streaming response on exhaustion.
+                self.assertEqual(b''.join(response.streaming_content), b'GIF89a')
             self.assertEqual(self.client.get(order.payment_receipt.url).status_code, 404)
