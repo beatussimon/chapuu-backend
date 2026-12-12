@@ -82,6 +82,13 @@ DATABASES = {
     )
 }
 
+# Each ASGI worker owns a bounded pool. Celery and SQLite keep their defaults.
+DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "0"))
+if DB_POOL_SIZE and DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
+    DATABASES["default"].setdefault("OPTIONS", {})["pool"] = {
+        "min_size": 1, "max_size": DB_POOL_SIZE, "timeout": 6, "max_idle": 60,
+    }
+
 import sys
 IS_TESTING = 'test' in sys.argv or 'pytest' in sys.modules
 if DEBUG and not IS_TESTING and DATABASES['default']['ENGINE'] == 'django.db.backends.sqlite3':

@@ -45,14 +45,17 @@ def publish(revs):
             raise SystemExit(f"Unexpected remote revision for {repo.name}")
 
 
-def build(repo, sha, tag, scratch):
-    context = scratch / repo.name
+def export_tree(repo, tree, context):
     context.mkdir()
-    tree = sha if repo == BACK else sha + ":apps/web"
     with tempfile.TemporaryFile() as archive:
         run("git", "archive", "--format=tar", tree, cwd=repo, stdout=archive)
         archive.seek(0)
         run("tar", "-xf", "-", cwd=context, stdin=archive)
+
+
+def build(repo, sha, tag, scratch):
+    context = scratch / repo.name
+    export_tree(repo, sha if repo == BACK else sha + ":apps/web", context)
     run("docker", "build", "--platform=linux/amd64", "--label",
         f"org.opencontainers.image.revision={sha}", "-t", tag, "-f", "Dockerfile.prod", ".", cwd=context)
 
@@ -75,10 +78,14 @@ def main():
     if os.environ.get("BUILDKIT_HOST") or os.environ.get("BUILDX_BUILDER"):
         raise SystemExit("Clear custom builders and run with local Docker")
     run("docker", "info", "--format", "{{.OSType}}")
-    run("npm", "ci", "--no-fund", "--no-audit", cwd=WEB)
-    run("npm", "run", "build", "--", "--force", cwd=WEB)
-    run("node", "--test", "src/pages/tvBoard.test.mjs", "src/utils/productOptions.test.js",
-        cwd=WEB / "apps/web")
+    # Never replace the developer's working node_modules or read local .env files.
+    with tempfile.TemporaryDirectory(prefix="chapuu-verify-") as tmp:
+        verify = Path(tmp) / "frontend"
+        export_tree(WEB, web, verify)
+        run("npm", "ci", "--no-fund", "--no-audit", cwd=verify)
+        run("npm", "run", "build", "--", "--force", "--concurrency=1", cwd=verify)
+        run("node", "--test", "src/pages/tvBoard.test.mjs", "src/utils/productOptions.test.js",
+            cwd=verify / "apps/web")
     with tempfile.TemporaryDirectory(prefix="chapuu-release-") as tmp:
         scratch = Path(tmp)
         for (repo, sha), tag in zip(revs.items(), images):

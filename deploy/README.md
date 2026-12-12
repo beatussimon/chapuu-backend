@@ -27,7 +27,25 @@ Use `CHAPUU_HOST` or the private sibling file `.chapuu-host` in the local worksp
 
 ## Capacity gate
 
-The initial 2-vCPU configuration uses two Uvicorn workers with ten HTTP slots each, one Celery process, separate Redis cache memory and nonpersistent ASGI database connections. These are tuning starting points. Verify with PostgreSQL and Redis on isolated staging before promising capacity. WebSockets and health probes do not consume checkout slots.
+The initial 2-vCPU configuration uses two Uvicorn workers with 3 active HTTP requests per worker and a 24-second maximum queue wait, one Celery process, separate Redis cache memory and a four-connection Psycopg pool per web worker. The pool releases each connection at request completion. These are tuning starting points. Verify with PostgreSQL and Redis on isolated staging before promising capacity. WebSockets and health probes do not consume checkout slots.
 
 Use synthetic customers and receipts, with live payments and notifications disabled. Submit synchronized batches of 10, 25, 50, 100, 250 and 500 customer orders. Compare multiple stores, one store, one popular product, shared Wi-Fi and retries with identical checkout IDs. Run three 500-customer bursts and a sustained 30-minute trial. Check every order, payment and stock change, including out-of-stock responses. Require zero duplicates or lost orders. Suggested targets are 500 confirmations on stocked carts, p95 below five seconds, p99 below ten seconds, no unexpected rejections or restarts, and recovery within two minutes. Stop when pressure or data inconsistencies appear. Never generate this traffic on production.
+
+### Resource budget for the current Lightsail instance
+
+These settings are release candidates. Validate peak usage and CPU credits with the actual proxy, Redis and images before relying on them.
+
+| Service | Memory limit in MiB | Scheduling and data limits |
+| --- | ---: | --- |
+| Django | 512 | Two web workers. Each has four database connections at most, including capacity for health and background access. Limit active requests before they open database sessions. |
+| PostgreSQL | Soft reservation of 256 | 60 connections, 96 MiB shared buffers, 2 MiB work memory per operation. No hard cap on the database. |
+| Celery worker | 288 | One child, prefetch one, recycle at 80 jobs or about 142 MiB after a task. |
+| Celery beat | 112 | One scheduler. Check the schedule file and monitor overdue jobs. |
+| Redis broker and Channels | 176 | 64 MiB key budget, persistence and no eviction. Alert on rejected writes and growth in queued tasks. |
+| Disposable Redis cache | 80 | 32 MiB key budget, LRU eviction, no persistence. |
+| Traefik and two nginx containers | 160 total | Prioritize API and database CPU time over optional background work when the host is busy. |
+
+Non-database container ceilings total 1,328 MiB. If all reach their ceilings, 577 MiB of the sampled 1,905 MiB remains for PostgreSQL, the kernel, Docker and other host processes. The PostgreSQL reservation is a soft target. These limits cannot guarantee protection against memory exhaustion. Check the peak during backup, restart, migration, image upload, large receipts, Redis persistence and simultaneous orders. Use one local build at a time. Keep the prior image pair for recovery and monitor backup retention and free space.
+
+The web checkout requests only the new order ID and loads details once on confirmation. Duplicate submissions with the same request ID and data return the original order. Preserve the request ID after a network timeout. A busy response calls for a delayed retry with the same request ID. The 24-second queue ceiling leaves a narrow margin before the web client's 30-second timeout. Keep checking latency from the customer device, including uploads. Never increase queue duration just to reach a success count.
 

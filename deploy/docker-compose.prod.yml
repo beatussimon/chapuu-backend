@@ -1,4 +1,4 @@
-# Images are built locally. Production pulls source via GitHub and imports signed-off image archives.
+# Local builds only. See README.md for host budget and staging checks.
 services:
   traefik:
     image: traefik:v2.11
@@ -27,13 +27,23 @@ services:
       options:
         max-size: 10m
         max-file: '3'
+    mem_limit: 80m
+    cpu_shares: 512
   db:
     image: postgres:16-alpine
     restart: unless-stopped
     command:
     - postgres
     - -c
-    - max_connections=80
+    - max_connections=60
+    - -c
+    - shared_buffers=96MB
+    - -c
+    - work_mem=2MB
+    - -c
+    - maintenance_work_mem=32MB
+    - -c
+    - max_parallel_workers_per_gather=0
     - -c
     - idle_in_transaction_session_timeout=60000
     - -c
@@ -58,10 +68,12 @@ services:
       options:
         max-size: 10m
         max-file: '3'
+    cpu_shares: 1024
+    mem_reservation: 256m
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: redis-server --save 60 1 --appendonly yes --appendfsync everysec --maxmemory 128mb --maxmemory-policy noeviction
+    command: redis-server --save 60 1 --appendonly yes --appendfsync everysec --maxmemory 64mb --maxmemory-policy noeviction
     volumes:
     - redis_data:/data
     networks:
@@ -79,6 +91,8 @@ services:
       options:
         max-size: 10m
         max-file: '3'
+    mem_limit: 176m
+    cpu_shares: 512
   backend:
     restart: unless-stopped
     env_file: .env
@@ -86,7 +100,10 @@ services:
       DATABASE_URL: postgres://${DB_USER}:${DB_PASSWORD}@db:${DB_PORT:-5432}/${DB_NAME}
       DEBUG: 'False'
       REDIS_CACHE_URL: redis://cache:6379/0
-      HTTP_SLOTS: '10'
+      HTTP_SLOTS: '3'
+      DB_POOL_SIZE: '4'
+      HTTP_WAIT_SECONDS: '24'
+      MALLOC_ARENA_MAX: '2'
     command:
     - uvicorn
     - config.asgi:application
@@ -135,9 +152,10 @@ services:
         max-file: '3'
     image: chapuu-backend:${BACKEND_REV:?Specify BACKEND_REV}
     pull_policy: never
-    mem_limit: 640m
+    mem_limit: 512m
     security_opt:
     - no-new-privileges:true
+    cpu_shares: 1024
   celery_worker:
     restart: unless-stopped
     healthcheck:
@@ -147,8 +165,9 @@ services:
       DATABASE_URL: postgres://${DB_USER}:${DB_PASSWORD}@db:${DB_PORT:-5432}/${DB_NAME}
       DEBUG: 'False'
       REDIS_CACHE_URL: redis://cache:6379/0
+      MALLOC_ARENA_MAX: '2'
     entrypoint: []
-    command: celery -A config worker -l warning --concurrency 1 --max-tasks-per-child 80 --prefetch-multiplier 1
+    command: celery -A config worker -l warning --concurrency 1 --max-tasks-per-child 80 --prefetch-multiplier 1 --max-memory-per-child 145000
     depends_on:
       db:
         condition: service_healthy
@@ -167,9 +186,10 @@ services:
         max-file: '3'
     image: chapuu-backend:${BACKEND_REV:?Specify BACKEND_REV}
     pull_policy: never
-    mem_limit: 336m
+    mem_limit: 288m
     security_opt:
     - no-new-privileges:true
+    cpu_shares: 384
   celery_beat:
     restart: unless-stopped
     healthcheck:
@@ -179,6 +199,7 @@ services:
       DATABASE_URL: postgres://${DB_USER}:${DB_PASSWORD}@db:${DB_PORT:-5432}/${DB_NAME}
       DEBUG: 'False'
       REDIS_CACHE_URL: redis://cache:6379/0
+      MALLOC_ARENA_MAX: '2'
     entrypoint: []
     command: celery -A config beat -l warning -s /celerybeat/celerybeat-schedule
     volumes:
@@ -201,9 +222,10 @@ services:
         max-file: '3'
     image: chapuu-backend:${BACKEND_REV:?Specify BACKEND_REV}
     pull_policy: never
-    mem_limit: 160m
+    mem_limit: 112m
     security_opt:
     - no-new-privileges:true
+    cpu_shares: 128
   nginx_static:
     image: nginx:alpine
     restart: unless-stopped
@@ -226,6 +248,8 @@ services:
       options:
         max-size: 10m
         max-file: '3'
+    mem_limit: 32m
+    cpu_shares: 256
   frontend:
     restart: unless-stopped
     networks:
@@ -246,9 +270,10 @@ services:
         max-file: '3'
     image: chapuu-web:${WEB_REV:?Specify WEB_REV}
     pull_policy: never
-    mem_limit: 64m
+    mem_limit: 48m
     security_opt:
     - no-new-privileges:true
+    cpu_shares: 256
   cache:
     image: redis:7-alpine
     restart: unless-stopped
@@ -259,12 +284,12 @@ services:
     - --appendonly
     - 'no'
     - --maxmemory
-    - 48mb
+    - 32mb
     - --maxmemory-policy
     - allkeys-lru
     networks:
     - chapuu_network
-    mem_limit: 96m
+    mem_limit: 80m
     healthcheck:
       test:
       - CMD
@@ -278,6 +303,7 @@ services:
       options:
         max-size: 10m
         max-file: '3'
+    cpu_shares: 256
 volumes:
   postgres_data: null
   redis_data: null
