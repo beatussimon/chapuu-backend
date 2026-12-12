@@ -71,7 +71,7 @@ class KitchenEngine:
                     pass
         except Exception as e:
             import logging
-            logging.getLogger(__name__).error(f"KitchenEngine.enqueue_order failed: {str(e)}")
+            logging.getLogger(__name__).error(f"KitchenEngine.enqueue_order failed: {type(e).__name__}")
 
     @classmethod
     def get_queue_size(cls, store: Store) -> int:

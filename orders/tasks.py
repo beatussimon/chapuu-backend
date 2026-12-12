@@ -22,7 +22,7 @@ def expire_unpaid_orders():
             OrderStateMachine.transition_order(order, Order.State.EXPIRED, notes="Unpaid order timeout.")
             logger.info(f"Order #{order.id} marked as EXPIRED.")
         except Exception as e:
-            logger.error(f"Failed to expire order #{order.id}: {e}")
+            logger.error(f"Failed to expire order #{order.id}: {type(e).__name__}")
 
 @shared_task
 def expire_no_show_reservations():
@@ -72,4 +72,4 @@ def send_order_push(order_id, expected_state):
     except Exception as e:
         import logging
         logger = logging.getLogger(__name__)
-        logger.error(f"Failed to send push notification for Order #{order.id}: {str(e)}")
+        logger.error(f"Failed to send push notification for Order #{order.id}: {type(e).__name__}")

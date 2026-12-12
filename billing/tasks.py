@@ -38,7 +38,7 @@ def trigger_scheduled_orders():
                 OrderStateMachine.transition_order(order, Order.State.QUEUED, notes="Scheduled order start time reached (Enqueued in kitchen).")
                 logger.info(f"Scheduled restaurant order #{order.id} enqueued and transitioned to QUEUED.")
         except Exception as e:
-            logger.error(f"Failed to trigger scheduled order #{order.id}: {e}")
+            logger.error(f"Failed to trigger scheduled order #{order.id}: {type(e).__name__}")
 
 @shared_task
 def generate_monthly_invoices():

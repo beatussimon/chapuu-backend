@@ -70,6 +70,11 @@ def main():
     args = parser.parse_args()
     if Path(ROOT).exists() or os.environ.get("SSH_CONNECTION"):
         raise SystemExit("Launch from the local workstation only")
+    if args.action == "deploy":
+        # Check before building or publishing either revision.
+        if subprocess.run(["ssh-add", "-l"], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode:
+            raise SystemExit("Deployment requires an SSH agent with a loaded identity")
     revs = {repo: revision(repo) for repo in (BACK, WEB)}
     api, web = revs.values()
     images = [f"chapuu-backend:{api}", f"chapuu-web:{web}"]
@@ -127,6 +132,11 @@ def main():
                   "for repo in chapuu-backend chapuu-web-frontend; do "
                   "test \"$(git -C $repo branch --show-current)\" = master; "
                   "changes=$(git -C $repo status --porcelain --untracked-files=all); test -z \"$changes\"; done; "
+                  "cert=deploy/traefik/letsencrypt/acme.json; "
+                  "tracked=$(git -C chapuu-backend ls-files -- \"$cert\"); "
+                  "test -z \"$tracked\" || { echo 'Reconcile tracked ACME state before release' >&2; exit 1; }; "
+                  "sudo -n test -s \"chapuu-backend/$cert\"; "
+                  "test \"$(stat -c %a chapuu-backend/$cert)\" = 600; "
                   "./pull.sh; "
                   f"test \"$(git -C chapuu-backend rev-parse HEAD)\" = {api}; "
                   f"test \"$(git -C chapuu-web-frontend rev-parse HEAD)\" = {web}")
