@@ -27,6 +27,17 @@ class OrderStateMachine:
     }
 
     @classmethod
+    def record_initial_payment_request(cls, order, user):
+        """Log a newly inserted checkout without re-locking its uncommitted row."""
+        if order.state != Order.State.AWAITING_PAYMENT or order.state not in cls.VALID_TRANSITIONS[Order.State.CREATED]:
+            raise ValidationError("Invalid initial order state.")
+        OrderEventLog.objects.create(
+            order=order, previous_state=Order.State.CREATED, new_state=order.state,
+            notes="Awaiting offline payment.", performed_by=user,
+        )
+        transaction.on_commit(lambda: cls.emit_update(order))
+
+    @classmethod
     def transition_order(cls, order: Order, new_state: str, notes: str = "", performed_by=None, bypass_verification: bool = False) -> Order:
         """
         Transitions the order to a new state atomically, logging the event.

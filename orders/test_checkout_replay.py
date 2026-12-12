@@ -66,3 +66,23 @@ class CheckoutReplayTests(TestCase):
                 # Django's test client closes a streaming response on exhaustion.
                 self.assertEqual(b''.join(response.streaming_content), b'GIF89a')
             self.assertEqual(self.client.get(order.payment_receipt.url).status_code, 404)
+
+    def test_minimal_confirmation_records_one_transition(self):
+        from orders.models import OrderEventLog
+        payload = {
+            'store': self.store.pk, 'fulfillment_mode': 'TAKEAWAY',
+            'payment_message': 'TEST-PAYMENT-REFERENCE',
+            'items': [{'product': self.item.pk, 'quantity': 1}],
+        }
+        path = reverse('order-list') + '?confirmation=id'
+        with self.captureOnCommitCallbacks(execute=True):
+            created = submit_with_receipt(self.client, path, payload)
+        replay = submit_with_receipt(self.client, path, payload)
+        order = Order.objects.get()
+        self.assertEqual(created.data, {'id': order.pk})
+        self.assertEqual(replay.data, created.data)
+        self.assertEqual((created.status_code, replay.status_code), (201, 200))
+        self.assertEqual(order.state, Order.State.AWAITING_PAYMENT)
+        event = OrderEventLog.objects.get(order=order)
+        self.assertEqual((event.previous_state, event.new_state), (Order.State.CREATED, order.state))
+        self.assertEqual(Payment.objects.get().order_id, order.pk)

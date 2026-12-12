@@ -214,7 +214,9 @@ class OrderViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("Only store staff can place instant payment (walk-in) orders.")
 
         with transaction.atomic():
-            order = serializer.save(customer=user if user.is_authenticated else None)
+            # The initial state and its audit event commit in the same transaction.
+            order = serializer.save(customer=user if user.is_authenticated else None,
+                                    state=Order.State.CREATED if is_instant else Order.State.AWAITING_PAYMENT)
 
             if is_instant:
                 # Payment collected in person
@@ -243,7 +245,7 @@ class OrderViewSet(viewsets.ModelViewSet):
                     amount=order.total_amount,
                     status=Payment.Status.PENDING
                 )
-                order = OrderStateMachine.transition_order(order, Order.State.AWAITING_PAYMENT, notes="Awaiting offline payment.", performed_by=user)
+                OrderStateMachine.record_initial_payment_request(order, user)
             
             serializer.instance = order
 

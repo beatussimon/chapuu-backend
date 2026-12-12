@@ -42,11 +42,16 @@ def create_once(view, request, key):
         if not fresh:
             if record.digest != digest or record.order_id is None:
                 return Response({'detail': 'This checkout already has different details.'}, status=409)
-            order = record.order
+            order_id = record.order_id
         else:
             serializer = view.get_serializer(data=request.data)
             serializer.is_valid(raise_exception=True)
             view.perform_create(serializer)
             order = record.order = serializer.instance
             record.save(update_fields=['order'])
+            order_id = order.pk
+    if request.query_params.get('confirmation') == 'id':
+        return Response({'id': order_id}, status=201 if fresh else 200)
+    if not fresh:
+        order = record.order
     return Response(view.get_serializer(order).data, status=201 if fresh else 200)
