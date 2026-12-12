@@ -1,4 +1,6 @@
-from django.test import TestCase
+from unittest import skipUnless
+from django.db import connection, connections, transaction
+from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
 from catalog.models import Product
@@ -101,3 +103,52 @@ class CheckoutReplayTests(TestCase):
         event = OrderEventLog.objects.get(order=order)
         self.assertEqual((event.previous_state, event.new_state), (Order.State.CREATED, order.state))
         self.assertEqual(Payment.objects.get().order_id, order.pk)
+
+    def test_payment_failure_rolls_back_stock_order_and_claim(self):
+        from unittest.mock import patch
+        from catalog.models import InventoryStock
+        self.item.requires_inventory = True
+        self.item.requires_kitchen = False
+        self.item.save()
+        stock, _ = InventoryStock.objects.update_or_create(product=self.item, defaults={'quantity': 1})
+        with patch.object(Payment.objects, 'create', side_effect=RuntimeError('payment failed')):
+            with self.assertRaisesRegex(RuntimeError, 'payment failed'):
+                self.submit(1)
+        stock.refresh_from_db()
+        self.assertEqual(stock.quantity, 1)
+        self.assertFalse(CheckoutRequest.objects.exists())
+        self.assertFalse(Order.objects.exists())
+        self.assertEqual(self.submit(1).status_code, 201)
+        stock.refresh_from_db()
+        self.assertEqual(stock.quantity, 0)
+        self.assertEqual(Payment.objects.count(), 1)
+
+
+@skipUnless(connection.vendor == 'postgresql', 'PostgreSQL checkout claim')
+class ConcurrentClaimTests(TransactionTestCase):
+    def test_concurrent_attempts_observe_one_committed_claim(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from uuid import uuid4
+        from orders.checkout import _claim_checkout
+
+        customer = User.objects.create_user(username='concurrent-buyer')
+        key = uuid4()
+        gate = Barrier(2)
+
+        def submit():
+            try:
+                with transaction.atomic():
+                    with connection.cursor() as cursor:
+                        cursor.execute("SET LOCAL lock_timeout = '5s'")
+                    gate.wait(timeout=10)
+                    record, fresh = _claim_checkout(customer, key, 'a' * 64)
+                    return record.pk, fresh
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(submit) for _ in range(2)]
+            outcomes = [attempt.result(timeout=20) for attempt in attempts]
+        claim = CheckoutRequest.objects.get()
+        self.assertCountEqual(outcomes, [(claim.pk, True), (claim.pk, False)])

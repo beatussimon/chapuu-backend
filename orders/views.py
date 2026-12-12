@@ -220,7 +220,9 @@ class OrderViewSet(viewsets.ModelViewSet):
         if is_instant and user.role not in STAFF_ROLES and not user.is_superuser:
             raise PermissionDenied("Only store staff can place instant payment (walk-in) orders.")
 
-        with transaction.atomic():
+        # Keyed checkouts already own a transaction. Preserve the outer
+        # rollback boundary for callers without an idempotency key.
+        with transaction.atomic(savepoint='Idempotency-Key' not in self.request.headers):
             # The initial state and its audit event commit in the same transaction.
             order = serializer.save(customer=user if user.is_authenticated else None,
                                     state=Order.State.CREATED if is_instant else Order.State.AWAITING_PAYMENT)

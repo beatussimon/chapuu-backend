@@ -100,7 +100,7 @@ services:
       DATABASE_URL: postgres://${DB_USER}:${DB_PASSWORD}@db:${DB_PORT:-5432}/${DB_NAME}
       DEBUG: 'False'
       REDIS_CACHE_URL: redis://cache:6379/0
-      HTTP_SLOTS: '3'
+      HTTP_SLOTS: '2'
       DB_POOL_SIZE: '4'
       HTTP_WAIT_SECONDS: '24'
       MALLOC_ARENA_MAX: '2'

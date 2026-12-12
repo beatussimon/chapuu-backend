@@ -143,8 +143,9 @@ SIMPLE_JWT = {
 from corsheaders.defaults import default_headers
 CORS_ALLOW_HEADERS = (*default_headers, 'idempotency-key')
 CORS_ALLOW_CREDENTIALS = True
-# Spool larger requests to disk instead of retaining hundreds of images in RAM.
-FILE_UPLOAD_MAX_MEMORY_SIZE = 128 * 1024
+# Only use the larger spool threshold when ASGI admission bounds uploads.
+# Waiting requests have not entered Django's body reader yet.
+FILE_UPLOAD_MAX_MEMORY_SIZE = 1024 * 1024 if int(os.getenv("HTTP_SLOTS", "0")) in (1, 2) else 128 * 1024
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CORS_ALLOWED_ORIGINS = [

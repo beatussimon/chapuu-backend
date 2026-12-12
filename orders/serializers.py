@@ -235,7 +235,7 @@ class OrderSerializer(serializers.ModelSerializer):
         submitted_items = validated_data.pop('items')
         store = validated_data['store']
 
-        with transaction.atomic():
+        with transaction.atomic(savepoint=False):
             if not checkout_rows(type(store).objects.only("pk").filter(
                     pk=store.pk, is_active=True, billing_paused=False)):
                 raise serializers.ValidationError({"store": "This store is not accepting orders."})

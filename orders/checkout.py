@@ -3,7 +3,7 @@ from hashlib import sha256
 import json
 from uuid import UUID
 
-from django.db import transaction
+from django.db import connection, transaction
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
@@ -29,6 +29,26 @@ def fingerprint(request):
     return digest.hexdigest()
 
 
+def _claim_checkout(customer, key, digest):
+    """Claim a new key in one round trip inside the checkout transaction."""
+    if connection.vendor != 'postgresql':
+        return CheckoutRequest.objects.get_or_create(
+            customer=customer, key=key, defaults={'digest': digest})
+
+    # A concurrent insert waits for the winner. On rollback we can claim
+    # the key. On commit a new READ COMMITTED statement sees its order.
+    with connection.cursor() as cursor:
+        cursor.execute(
+            'INSERT INTO orders_checkoutrequest (customer_id, key, digest) '
+            'VALUES (%s, %s, %s) ON CONFLICT (customer_id, key) DO NOTHING RETURNING id',
+            [customer.pk, key, digest],
+        )
+        row = cursor.fetchone()
+    if row:
+        return CheckoutRequest(pk=row[0]), True
+    return CheckoutRequest.objects.get(customer=customer, key=key), False
+
+
 def create_once(view, request, key):
     try:
         key = UUID(key)
@@ -36,9 +56,7 @@ def create_once(view, request, key):
         raise ValidationError({'detail': 'Invalid checkout identifier.'})
     digest = fingerprint(request)
     with transaction.atomic():
-        # A competing insert waits for commit. Validation errors roll back the claim.
-        record, fresh = CheckoutRequest.objects.get_or_create(
-            customer=request.user, key=key, defaults={'digest': digest})
+        record, fresh = _claim_checkout(request.user, key, digest)
         if not fresh:
             if record.digest != digest or record.order_id is None:
                 return Response({'detail': 'This checkout already has different details.'}, status=409)
@@ -47,9 +65,11 @@ def create_once(view, request, key):
             serializer = view.get_serializer(data=request.data)
             serializer.is_valid(raise_exception=True)
             view.perform_create(serializer)
-            order = record.order = serializer.instance
-            record.save(update_fields=['order'])
+            order = serializer.instance
             order_id = order.pk
+            linked = CheckoutRequest.objects.filter(pk=record.pk, order__isnull=True).update(order_id=order_id)
+            if linked != 1:
+                raise RuntimeError('Checkout claim was not linked to the new order.')
     if request.query_params.get('confirmation') == 'id':
         return Response({'id': order_id}, status=201 if fresh else 200)
     if not fresh:
