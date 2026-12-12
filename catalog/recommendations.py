@@ -53,12 +53,15 @@ def score_stores(stores_list, lat=None, lng=None, max_radius_km=2.0, user=None, 
         .values_list('store_id', 'count')
     )
     
-    avg_ratings = dict(
-        StoreReview.objects.filter(store_id__in=store_ids)
-        .values('store_id')
-        .annotate(avg=Avg('rating'))
-        .values_list('store_id', 'avg')
-    )
+    review_stats = {
+        store_id: (average, count)
+        for store_id, average, count in (
+            StoreReview.objects.filter(store_id__in=store_ids)
+            .values('store_id')
+            .annotate(average=Avg('rating'), total=Count('pk'))
+            .values_list('store_id', 'average', 'total')
+        )
+    }
 
     max_orders = max(order_counts.values()) if order_counts else 1
     now = timezone.now()
@@ -88,6 +91,7 @@ def score_stores(stores_list, lat=None, lng=None, max_radius_km=2.0, user=None, 
         dist = getattr(store, 'distance_km', None)
         if dist is None and lat is not None and lng is not None and store.latitude is not None and store.longitude is not None:
             dist = haversine_km(lat, lng, store.latitude, store.longitude)
+            store.distance_km_unrounded = dist
             store.distance_km = round(dist, 2) if dist is not None else None
         
         prox_val = proximity_score(dist, max_radius_km) if dist is not None else 0.0
@@ -97,8 +101,8 @@ def score_stores(stores_list, lat=None, lng=None, max_radius_km=2.0, user=None, 
         pop_val = math.log1p(order_count) / max(math.log1p(max_orders), 1.0)
 
         # 3. Rating score (15% weight)
-        avg_rating = avg_ratings.get(store.id, 4.0)  # Default to 4.0 stars if no reviews
-        rating_val = float(avg_rating) / 5.0
+        store.review_average, store.review_total = review_stats.get(store.id, (None, 0))
+        rating_val = float(store.review_average if store.review_average is not None else 4.0) / 5.0
 
         # 4. Freshness score (10% weight)
         days_since_creation = (now - store.created_at).days
@@ -207,7 +211,10 @@ def score_products(products_list, lat=None, lng=None, max_radius_km=2.0, user=No
 
         # Calculate final blend
         p.relevance_score = round(0.50 * store_score + 0.20 * prod_pop + 0.30 * prod_text, 3)
-        p.distance_km = getattr(store, 'distance_km', None) if store else None
+        p.distance_km = getattr(store, 'distance_km', None)
+        p.distance_km_unrounded = getattr(store, 'distance_km_unrounded', None)
+        p.review_average = store.review_average
+        p.review_total = store.review_total
         scored_products.append(p)
 
     scored_products.sort(key=lambda p: p.relevance_score, reverse=True)

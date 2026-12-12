@@ -10,15 +10,8 @@ http:
     gzip-compress:
       compress: {}
 
-  routers:
-    # We apply compression to all websecure traffic
-    api-router:
-      rule: "Host(`${TRAEFIK_DOMAIN}`, `www.${TRAEFIK_DOMAIN}`) && PathPrefix(`/api`)"
-      service: backend
-      entryPoints:
-        - websecure
-      middlewares:
-        - api-rate-limit
-        - gzip-compress
-      tls:
-        certResolver: letsencrypt
+    security-headers:
+      headers:
+        contentTypeNosniff: true
+        referrerPolicy: same-origin
+        stsSeconds: 3600

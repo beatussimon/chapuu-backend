@@ -38,7 +38,7 @@ class User(AbstractUser):
         if self.accepted_liability_policy and not self.policy_accepted_at:
             self.policy_accepted_at = timezone.now()
             
-        if self.profile_picture and hasattr(self.profile_picture, 'file'):
+        if self.profile_picture and not self.profile_picture._committed:
             from django.core.files.uploadedfile import UploadedFile
             if isinstance(self.profile_picture.file, UploadedFile):
                 try:

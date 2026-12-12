@@ -7,43 +7,33 @@ def haversine_km(lat1, lon1, lat2, lon2):
     except (TypeError, ValueError):
         return None
     
+    if not all(math.isfinite(value) for value in (lat1, lon1, lat2, lon2)):
+        return None
+
+    if abs(lat1) > 90 or abs(lat2) > 90 or abs(lon1) > 180 or abs(lon2) > 180:
+        return None
+
     R = 6371.0  # Radius of the earth in km
     dlat = math.radians(lat2 - lat1)
     dlon = math.radians(lon2 - lon1)
     
     a = math.sin(dlat / 2)**2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2)**2
-    c = 2 * math.asin(math.sqrt(a))
+    c = 2 * math.asin(math.sqrt(min(1.0, a)))
     return R * c
 
-def annotate_distances(queryset, lat, lng):
-    """Add distance_km attribute to each store. Returns list of store objects sorted by distance."""
-    try:
-        lat = float(lat)
-        lng = float(lng)
-    except (TypeError, ValueError):
-        # Fallback if coordinates are invalid or not provided
-        for store in queryset:
-            store.distance_km = None
-        return list(queryset)
+def annotate_distances(queryset, lat, lng, *, sort_by_distance=True):
+    """Add distance_km to each store and optionally order by nearest first."""
+    stores = list(queryset)
+    for store in stores:
+        distance = haversine_km(lat, lng, store.latitude, store.longitude)
+        store.distance_km_unrounded = distance
+        store.distance_km = round(distance, 2) if distance is not None else None
 
-    results = []
-    others = []
-    for store in queryset:
-        if store.latitude is not None and store.longitude is not None:
-            dist = haversine_km(lat, lng, store.latitude, store.longitude)
-            if dist is not None:
-                store.distance_km = round(dist, 2)
-                results.append(store)
-            else:
-                store.distance_km = None
-                others.append(store)
-        else:
-            store.distance_km = None
-            others.append(store)
-    
-    results.sort(key=lambda s: s.distance_km)
-    # Combine sorted stores with those that don't have location set
-    return results + others
+    if sort_by_distance:
+        stores.sort(key=lambda store: (
+            store.distance_km_unrounded is None, store.distance_km_unrounded,
+        ))
+    return stores
 
 def filter_by_radius(stores_with_distance, radius_km):
     """Filter pre-annotated stores by radius."""
@@ -51,7 +41,10 @@ def filter_by_radius(stores_with_distance, radius_km):
         radius_km = float(radius_km)
     except (TypeError, ValueError):
         return stores_with_distance
-    return [s for s in stores_with_distance if s.distance_km is not None and s.distance_km <= radius_km]
+    return [
+        store for store in stores_with_distance
+        if store.distance_km_unrounded is not None and store.distance_km_unrounded <= radius_km
+    ]
 
 def record_store_delivery_rate(store, customer_lat, customer_lng, fee):
     """

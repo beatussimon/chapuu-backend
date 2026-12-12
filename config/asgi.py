@@ -11,8 +11,12 @@ from channels.security.websocket import AllowedHostsOriginValidator
 import config.routing
 from config.middleware import JWTAuthMiddleware
 
+from config.admission import Admission
+
+http = get_asgi_application()
+slots = int(os.environ.get("HTTP_SLOTS", "0"))
 application = ProtocolTypeRouter({
-    "http": get_asgi_application(),
+    "http": Admission(http, slots) if slots > 0 else http,
     "websocket": AllowedHostsOriginValidator(
         AuthMiddlewareStack(
             JWTAuthMiddleware(

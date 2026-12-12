@@ -21,6 +21,21 @@ class StoreReviewSerializerTestCase(TestCase):
             store_type="RESTAURANT"
         )
 
+    def test_completed_order_review_is_public_without_order_details(self):
+        from orders.models import Order
+        order = Order.objects.create(store=self.store, customer=self.customer, total_amount=3000,
+                                     state='COMPLETED', customer_phone='123', delivery_location='Private')
+        client = APIClient()
+        client.force_authenticate(self.customer)
+        payload = dict(store=self.store.pk, order=order.pk, rating=4, comment='Fresh')
+        created = client.post('/api/reviews/', payload)
+        self.assertEqual(created.status_code, 201, created.data)
+        client.force_authenticate(None)
+        review = client.get('/api/reviews/').data['results'][0]
+        self.assertEqual(review['comment'], 'Fresh')
+        for field in ('order', 'customer', 'customer_phone', 'delivery_location', 'fulfillment_mode', 'items_reviewed'):
+            self.assertNotIn(field, review)
+
     def test_valid_review_serializer(self):
         # Valid review comment and rating
         data = {
@@ -99,6 +114,23 @@ class StoreReviewAPITests(TestCase):
         StoreReview.objects.create(store=self.store, customer=self.customer, rating=4, comment="Good.")
         StoreReview.objects.create(store=self.store, customer=self.customer, rating=4, comment="Nice.")
         StoreReview.objects.create(store=self.store, customer=self.customer, rating=3, comment="Average.")
+
+    def test_product_reviews_do_not_include_a_sibling_product_rating(self):
+        from catalog.models import Product
+        from orders.models import Order, OrderItem
+
+        dish = Product.objects.create(store=self.store, name='Pilau', price=1000)
+        side = Product.objects.create(store=self.store, name='Salad', price=500)
+        feedback = []
+        for target in (dish, side, None):
+            order = Order.objects.create(store=self.store, customer=self.customer, fulfillment_mode='TAKEAWAY')
+            for product in (dish, side):
+                OrderItem.objects.create(order=order, product=product, quantity=1, unit_price=product.price)
+            feedback.append(StoreReview.objects.create(store=self.store, order=order, customer=self.customer,
+                                                       product=target, rating=5, comment='Good'))
+        response = self.client.get(reverse('review-list'), {'product': dish.pk})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual({review['id'] for review in response.data['results']}, {feedback[0].pk, feedback[2].pk})
 
     def test_store_reviews_stats_endpoint(self):
         url = reverse('store-reviews', kwargs={'pk': self.store.id})

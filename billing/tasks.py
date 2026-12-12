@@ -62,6 +62,11 @@ def generate_monthly_invoices():
     # 15 days from now is the invoice due date (e.g. 15th of the month)
     due_date = (first_of_this_month + timedelta(days=14)).date()
 
+    from billing.models import BillingPolicy
+    policy = BillingPolicy.objects.filter(pk=1).first()
+    if policy and start_date >= policy.starts_at:
+        return  # All entries in this month belong to the weekly schedule.
+
     for store in Store.objects.filter(is_active=True):
         # Calculate sum of order amounts and sum of commissions for this store in the previous month
         ledger_entries = CommissionLedgerEntry.objects.filter(
@@ -70,6 +75,9 @@ def generate_monthly_invoices():
             created_at__lte=end_date
         )
         
+        # The monthly close only covers legacy entries before weekly billing began.
+        if policy:
+            ledger_entries = ledger_entries.filter(created_at__lt=policy.starts_at, invoice__isnull=True)
         totals = ledger_entries.aggregate(
             total_orders=Sum('order_amount'),
             total_comm=Sum('commission_amount')
@@ -85,6 +93,7 @@ def generate_monthly_invoices():
                 store=store,
                 year=prev_year,
                 month=prev_month,
+                period_start__isnull=True,
                 defaults={
                     'total_order_amount': total_order_amount,
                     'total_commission': total_commission,
@@ -94,3 +103,10 @@ def generate_monthly_invoices():
                 }
             )
             logger.info(f"Generated invoice for store {store.name} for {prev_year}/{prev_month}.")
+
+
+@shared_task
+def sync_seller_billing():
+    """Reconcile weekly statements at the configured hour and catch up missed runs."""
+    from billing.schedule import synchronize
+    synchronize()

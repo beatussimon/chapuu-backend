@@ -14,23 +14,18 @@ class ReservationEngine:
         start_time = requested_time
         end_time = requested_time + timedelta(minutes=duration_minutes)
 
-        # SQLite doesn't natively do easy timeframe math in Django ORM,
-        # so we fetch potential collisions on the same day and filter in python.
-        day_start = requested_time.replace(hour=0, minute=0, second=0)
-        day_end = day_start + timedelta(days=1)
-        
         candidates = Reservation.objects.filter(
-            table=table,
-            # We don't consider cancelled/no-shows as blocking
-            status__in=[Reservation.Status.CONFIRMED, Reservation.Status.ACTIVE],
-            reservation_time__range=(day_start, day_end)
-        )
-        
+            table=table, status__in=['PENDING','ACTIVE','CONFIRMED'],
+            reservation_time__lt=end_time,
+        ).select_related('session')
         if exclude_reservation_id:
             candidates = candidates.exclude(id=exclude_reservation_id)
 
         for res in candidates:
-            res_end = res.reservation_time + timedelta(minutes=res.duration_minutes)
+            start = res.reservation_time
+            if res.status == 'ACTIVE' and hasattr(res, 'session'):
+                start = max(start, res.session.started_at)
+            res_end = start + timedelta(minutes=res.duration_minutes)
             if start_time < res_end and end_time > res.reservation_time:
                 return False # Overlap found!
                 
@@ -45,9 +40,11 @@ class ReservationEngine:
         from django.db import transaction
         
         with transaction.atomic():
+            if not Store.objects.select_for_update().filter(pk=store.pk, store_type="RESTAURANT", is_active=True, billing_paused=False).exists():
+                raise ValueError("This store is not accepting reservations.")
             if table:
                 # Lock the table record for this transaction
-                locked_table = Table.objects.select_for_update().get(id=table.id)
+                locked_table = Table.objects.select_for_update().get(id=table.id, store=store, is_active=True, capacity__gte=guest_count)
                 if not cls.is_table_available(locked_table, reservation_time, duration_minutes):
                     raise ValueError("Table is not available for the requested time.")
                 table = locked_table
@@ -100,9 +97,11 @@ class ReservationEngine:
         from django.db import transaction
         
         with transaction.atomic():
+            if not Store.objects.select_for_update().filter(pk=store.pk, store_type="RESTAURANT", is_active=True, billing_paused=False).exists():
+                raise ValueError("This store is not accepting reservations.")
             now = timezone.now()
             if table:
-                locked_table = Table.objects.select_for_update().get(id=table.id)
+                locked_table = Table.objects.select_for_update().get(id=table.id, store=store, is_active=True, capacity__gte=guest_count)
                 if not cls.is_table_available(locked_table, now, duration_minutes):
                     raise ValueError("Table is not available.")
                 if TableSession.objects.filter(table=locked_table, is_active=True).exists():

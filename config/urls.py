@@ -25,6 +25,7 @@ from rest_framework_simplejwt.views import (
 from catalog.views import ProductViewSet, CategoryViewSet, InventoryStockViewSet, IngredientViewSet, RecipeIngredientViewSet
 from users.views import UserViewSet, CustomerRegistrationView, CurrentUserView, StaffManagementViewSet, PushDeviceRegisterView, UserFavoritesView
 from orders.views import OrderViewSet
+from stores import tv
 from catalog.stats_views import BillboardStatsViewSet
 from catalog.analytics_seller_views import SellerAnalyticsViewSet
 from catalog.analytics_platform_views import PlatformAnalyticsViewSet
@@ -86,9 +87,12 @@ router.register(r'staff', StaffManagementViewSet, basename='staff')
 router.register(r'system-support', SystemSupportConfigViewSet, basename='system-support')
 router.register(r'seller-applications', SellerApplicationViewSet, basename='seller-application')
 
-from catalog.search_views import UniversalSearchView
+from catalog.search_views import TrendingSearchView, UniversalSearchView
 
 urlpatterns = [
+    path('api/tv/stores/', tv.stores),
+    path('api/tv/orders/', tv.queue),
+    path('api/tv/<int:pk>/', tv.display),
     path('', root_redirect),
     path('favicon.ico', favicon_view),
     path(settings.ADMIN_URL, admin.site.urls),
@@ -99,6 +103,7 @@ urlpatterns = [
     path('api/auth/users/me/favorites/', UserFavoritesView.as_view(), name='user_favorites'),
     path('api/auth/devices/', PushDeviceRegisterView.as_view(), name='auth_devices'),
     path('api/search/', UniversalSearchView.as_view(), name='universal-search'),
+    path('api/search/trending/', TrendingSearchView.as_view(), name='trending-search'),
     path('api/health/', health_check, name='health'),
     path('api/billing/', include('billing.urls')),
     path('api/', include(router.urls)),

@@ -2,6 +2,13 @@ from django.db import models
 from django.conf import settings
 from stores.models import Store, Table
 
+class BookingPolicy(models.Model):
+    store = models.OneToOneField(Store, on_delete=models.CASCADE, related_name='booking_policy')
+    deposit = models.DecimalField(max_digits=10, decimal_places=2)
+    instructions = models.CharField(max_length=500)
+    enabled = models.BooleanField(default=True)
+
+
 class Reservation(models.Model):
     class Status(models.TextChoices):
         PENDING = 'PENDING', 'Pending'
@@ -20,8 +27,23 @@ class Reservation(models.Model):
     guest_count = models.PositiveIntegerField(default=1)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
     
+    payment_instructions = models.CharField(max_length=500, blank=True)
+    reference = models.CharField(max_length=120, blank=True)
+    proof = models.BinaryField(null=True)
+    verified_at = models.DateTimeField(null=True)
+    verified_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name='+')
+    outcome = models.CharField(max_length=24, blank=True)
+    outcome_note = models.CharField(max_length=500, blank=True)
+    resolved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name='+')
+    resolved_at = models.DateTimeField(null=True)
+    bill_total = models.DecimalField(max_digits=10, decimal_places=2, null=True)
     deposit_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0.0)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['store', 'reference'], condition=~models.Q(reference=''), name='booking_unique_reference'),
+        ]
 
     def __str__(self):
         return f"Res: {self.customer.username} at {self.store.name} on {self.reservation_time}"
@@ -37,3 +59,10 @@ class TableSession(models.Model):
 
     def __str__(self):
         return f"Session at Table {self.table.number} ({'Active' if self.is_active else 'Closed'})"
+
+
+class TableSettlement(models.Model):
+    reservation = models.OneToOneField(Reservation, on_delete=models.PROTECT, related_name='settlement')
+    order = models.OneToOneField('orders.Order', on_delete=models.PROTECT, related_name='table_settlement')
+    breakdown = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)

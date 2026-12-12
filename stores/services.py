@@ -21,6 +21,9 @@ class KitchenEngine:
         Uses a basic lock pattern to ensure atomicity.
         """
         try:
+            from django.utils import timezone
+            if order.reservation_id and order.scheduled_start_time and order.scheduled_start_time > timezone.now():
+                return
             items_to_prep = order.items.filter(product__requires_kitchen=True)
             if not items_to_prep.exists():
                 return
@@ -49,7 +52,10 @@ class KitchenEngine:
 
             try:
                 current_queue = cache.get(queue_key, [])
+                queued = {row.get('item_id') for row in current_queue}
                 for item in items_to_prep:
+                    if item.pk in queued:
+                        continue
                     payload = {
                         "order_id": order.id,
                         "item_id": item.id,

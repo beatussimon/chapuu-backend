@@ -2,8 +2,10 @@ from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.db import transaction
+from django.utils import timezone
 from orders.models import Order, OrderItem, OrderEventLog
-from orders.serializers import OrderSerializer, PublicOrderSerializer
+from orders.serializers import OrderSerializer, PublicOrderSerializer, DeliveryOrderSerializer, KitchenOrderSerializer
+from orders.staff import STAFF_STATES, staff_queue
 from orders.services import OrderStateMachine
 from payments.models import Payment
 from stores.services import KitchenEngine
@@ -29,20 +31,55 @@ class OrderViewSet(viewsets.ModelViewSet):
         return super().paginate_queryset(queryset)
 
 
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if not request.user.is_authenticated and self.action != 'list' and request.method != 'OPTIONS':
+            self.permission_denied(request)
+        role = getattr(request.user, 'role', None)
+        if role in ('ADMIN', 'SUPERUSER', 'CHAPUUSTAFF') and request.method != 'OPTIONS':
+            if role == 'CHAPUUSTAFF' or self.action not in ('list', 'admin_reset_lock', 'staff_manual_verify'):
+                raise PermissionDenied('Only handoff support is available in the admin workspace.')
+        if role == 'SELLER' and self.action in ('retrieve', 'update', 'partial_update', 'destroy'):
+            raise PermissionDenied('Use the seller dashboard to manage store orders.')
+        if role not in STAFF_STATES or request.method == 'OPTIONS':
+            return
+        allowed = {
+            'CHEF': {'advance_state', 'mark_item_ready', 'confirm_delivery', 'bulk_advance_state'},
+            'ACCOUNTANT': {'advance_state'},
+            'DELIVERY': {'advance_state', 'confirm_delivery'},
+        }
+        if self.action != 'list' and self.action not in allowed[role]:
+            raise PermissionDenied('Use your assigned work queue.')
+        if self.action == 'bulk_advance_state':
+            if request.data.get('state') not in ('PREPARING', 'READY'):
+                raise PermissionDenied('This action is outside your role.')
+
     def get_serializer_class(self):
         # Use a restricted serializer for anonymous users (Public TV displays)
         if not self.request.user or not self.request.user.is_authenticated:
             return PublicOrderSerializer
+        if self.request.user.role in ('ADMIN', 'SUPERUSER'):
+            from orders.serializers import SupportOrderSerializer
+            return SupportOrderSerializer
+        if self.request.user.role == 'DELIVERY':
+            return DeliveryOrderSerializer
+        if self.request.user.role == 'CHEF':
+            return KitchenOrderSerializer
         return OrderSerializer
 
     def get_queryset(self):
         user = self.request.user
         store_id = self.request.query_params.get('store', None)
         
+        sales = self.action == 'list' and self.request.query_params.get('pos_sales') == 'true'
+        if sales and (not user.is_authenticated or
+                      user.role not in ('SELLER', 'ACCOUNTANT', 'ADMIN', 'SUPERUSER') and not user.is_superuser):
+            raise PermissionDenied('Sales history is available to store managers and accountants.')
+
         # Public Queryset (Used by TV displays)
         if not user or not user.is_authenticated:
             # Only return orders that make sense to show in public (paid and above)
-            qs = Order.objects.filter(state__in=[
+            qs = Order.objects.filter(store__is_active=True, store__billing_paused=False, state__in=[
                 Order.State.PAID, 
                 Order.State.QUEUED, 
                 Order.State.PREPARING, 
@@ -54,43 +91,82 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         # Authenticated Queryset
         if user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser:
-            queryset = Order.objects.select_related('review').all()
-        elif user.role == 'SELLER':
-            # Managers/Owners: See orders for stores they own OR are employed at
             from django.db.models import Q
-            queryset = Order.objects.select_related('review').filter(
-                Q(store__owner=user) | Q(store=user.employed_store)
-            )
-        elif user.role in ['CHEF', 'ACCOUNTANT', 'DELIVERY']:
-            # Staff are strictly locked to their employed store
-            store = user.employed_store
-            if store:
-                queryset = Order.objects.select_related('review').filter(store=store)
-            else:
-                queryset = Order.objects.none()
+            if self.action == 'list' and (self.request.query_params.get('is_locked') != 'true'
+                                          or sales or self.request.query_params.get('history') == 'true'):
+                return Order.objects.none()
+            return Order.objects.select_related('customer', 'store').filter(
+                Q(is_locked=True) | Q(delivery_code_attempts__gt=0)
+            ).order_by('-created_at', '-pk')
+        elif user.role == 'SELLER':
+            queryset = Order.objects.select_related('customer', 'store').filter(store__owner=user)
+            if self.action == 'list' and not sales:
+                if self.request.query_params.get('history') == 'true':
+                    return queryset.none()
+                queryset = queryset.exclude(state__in=['COMPLETED', 'CANCELLED', 'REFUNDED', 'EXPIRED'])
+        elif user.role in STAFF_STATES:
+            queryset = staff_queue(user)
+            if store_id:
+                queryset = queryset.filter(store_id=store_id)
+            if self.request.query_params.get('history') == 'true':
+                return queryset.none()
+            return queryset.select_related('store', 'table', 'reservation').prefetch_related(
+                'items__product'
+            ).order_by('created_at', 'pk')
         else:
             # Customers only see their own orders
-            queryset = Order.objects.select_related('review').filter(customer=user)
+            queryset = Order.objects.select_related('review', 'customer', 'store').filter(customer=user)
 
+        queryset = queryset.select_related('table_settlement')
         # Apply strict store filter if provided (Mandatory for dashboard scoping)
         if store_id:
             queryset = queryset.filter(store_id=store_id)
 
-        # Apply inactive exclusion
-        exclude_inactive = self.request.query_params.get('exclude_inactive')
-        if exclude_inactive in ['true', 'True', '1']:
-            queryset = queryset.exclude(state__in=[
-                Order.State.COMPLETED,
-                Order.State.CANCELLED,
-                Order.State.REFUNDED,
-                Order.State.EXPIRED
-            ])
+        if self.action == 'list' and self.request.query_params.get('this_month') == 'true':
+            today = timezone.localdate()
+            queryset = queryset.filter(created_at__year=today.year, created_at__month=today.month)
+
+        closed_states = [Order.State.COMPLETED, Order.State.CANCELLED,
+                         Order.State.REFUNDED, Order.State.EXPIRED]
+        if self.action == 'list' and self.request.query_params.get('history') == 'true':
+            queryset = queryset.filter(state__in=closed_states)
+        elif self.request.query_params.get('exclude_inactive') in ['true', 'True', '1']:
+            queryset = queryset.exclude(state__in=closed_states)
+
+        if sales:
+            from rest_framework.exceptions import ValidationError
+            from rest_framework.fields import DateField
+            queryset = queryset.filter(is_instant_payment=True)
+            params = self.request.query_params
+            if params.get('state'):
+                if params['state'] not in Order.State.values:
+                    raise ValidationError({'state': 'Unknown sale status.'})
+                queryset = queryset.filter(state=params['state'])
+            dates = {key: DateField().run_validation(params[key]) for key in ('date_from', 'date_to') if params.get(key)}
+            if len(dates) == 2 and dates['date_from'] > dates['date_to']:
+                raise ValidationError({'date_to': 'End date must be on or after start date.'})
+            if dates:
+                from datetime import datetime, time, timedelta
+                from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+                try:
+                    zone = ZoneInfo(params.get('timezone') or 'Africa/Dar_es_Salaam')
+                    if 'date_from' in dates:
+                        queryset = queryset.filter(created_at__gte=datetime.combine(dates['date_from'], time.min, zone))
+                    if 'date_to' in dates:
+                        end = dates['date_to'] + timedelta(days=1)
+                        queryset = queryset.filter(created_at__lt=datetime.combine(end, time.min, zone))
+                except (ValueError, ZoneInfoNotFoundError, OverflowError):
+                    raise ValidationError('Invalid date range or time zone.')
 
         search = self.request.query_params.get('search')
         if search:
             from django.db.models import Q
             query = Q(store__name__icontains=search) | Q(customer__username__icontains=search) | Q(customer__first_name__icontains=search) | Q(customer__last_name__icontains=search)
-            if search.isdigit():
+            if sales:
+                search = search.strip().lstrip('#')
+                query = Q(payment_message__icontains=search) | Q(items__product__name__icontains=search) | Q(pos_custom_items__icontains=search)
+                queryset = queryset.distinct()
+            if search.isdigit() and len(search) < 19:
                 query |= Q(id=int(search))
             queryset = queryset.filter(query)
 
@@ -99,8 +175,34 @@ class OrderViewSet(viewsets.ModelViewSet):
             from django.db.models import Q
             queryset = queryset.filter(Q(is_locked=True) | Q(delivery_code_attempts__gt=0))
             
-        return queryset.order_by('-created_at')
+        return queryset.order_by('-created_at', '-pk')
 
+
+    @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated])
+    def merchant_receipt(self, request, pk=None):
+        from orders.serializers import MerchantReceiptSerializer
+        if request.user.role not in ('SELLER', 'ADMIN', 'SUPERUSER'):
+            raise PermissionDenied('Store access required.')
+        order = self.get_object()
+        if not (order.is_instant_payment or hasattr(order, 'table_settlement')
+                or order.state in (Order.State.READY, Order.State.OUT_FOR_DELIVERY)):
+            raise PermissionDenied('Receipts are available for POS sales, table settlements and active handoffs.')
+        return Response(MerchantReceiptSerializer(order, context=self.get_serializer_context()).data)
+
+    def create(self, request, *args, **kwargs):
+        key = request.headers.get('Idempotency-Key')
+        if key is None:
+            return super().create(request, *args, **kwargs)
+        from orders.checkout import create_once
+        return create_once(self, request, key)
+
+    @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated])
+    def proof(self, request, pk=None):
+        from config.receipts import receipt_response
+        order = self.get_object()
+        if request.user.pk not in (order.customer_id, order.store.owner_id):
+            raise PermissionDenied('Receipt unavailable.')
+        return receipt_response(order.payment_receipt)
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -207,6 +309,8 @@ class OrderViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='confirm_delivery', permission_classes=[permissions.IsAuthenticated])
     def confirm_delivery(self, request, pk=None):
         order = self.get_object()
+        if request.user.role == 'DELIVERY' and order.state != Order.State.OUT_FOR_DELIVERY:
+            raise PermissionDenied('Start the delivery before confirming it.')
         code = request.data.get('code', '')
         
         # Verify the user is staff or delivery driver
@@ -416,7 +520,7 @@ class OrderViewSet(viewsets.ModelViewSet):
             item.save(update_fields=['is_ready'])
             if not order.items.filter(is_ready=False).exists():
                 if order.state in [Order.State.PREPARING, Order.State.QUEUED]:
-                    OrderStateMachine.transition_order(order, Order.State.READY, notes="All kitchen items finished.")
+                    order = OrderStateMachine.transition_order(order, Order.State.READY, notes="All kitchen items finished.", performed_by=request.user)
             return Response({"status": "Item marked ready", "order_state": order.state})
         except Exception as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
@@ -523,7 +627,11 @@ class OrderViewSet(viewsets.ModelViewSet):
         if not allowed:
             if user.role == 'ACCOUNTANT' and new_state in [Order.State.PAID, Order.State.CANCELLED]: allowed = True
             elif user.role == 'CHEF' and new_state in [Order.State.PREPARING, Order.State.READY]: allowed = True
-            elif user.role == 'DELIVERY' and new_state in [Order.State.OUT_FOR_DELIVERY, Order.State.COMPLETED]: allowed = True
+            elif (user.role == 'CHEF' and order.state == Order.State.READY
+                  and new_state == Order.State.COMPLETED
+                  and (order.is_instant_payment or order.fulfillment_mode in ('DINE_IN', 'RESERVATION'))):
+                allowed = True
+            elif user.role == 'DELIVERY' and order.state == Order.State.READY and new_state == Order.State.OUT_FOR_DELIVERY: allowed = True
             
         if not allowed:
             return Response({"error": "Permission denied"}, status=status.HTTP_403_FORBIDDEN)
@@ -556,10 +664,6 @@ class OrderViewSet(viewsets.ModelViewSet):
                 from payments.models import Payment
                 updated_order.payments.filter(status=Payment.Status.PENDING).update(status=Payment.Status.VERIFIED)
                 
-                # Explicitly confirm linked reservation
-                if updated_order.fulfillment_mode == Order.FulfillmentMode.RESERVATION and updated_order.reservation:
-                    updated_order.reservation.status = 'CONFIRMED'
-                    updated_order.reservation.save(update_fields=['status'])
 
             if new_state in [Order.State.PAID, Order.State.QUEUED]:
                 if updated_order.state == Order.State.READY:
@@ -586,14 +690,14 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         for oid in order_ids:
             try:
-                order = Order.objects.get(pk=oid)
+                order = self.get_queryset().get(pk=oid)
                 if order.state == new_state:
                     processed_ids.append(oid)
                     continue
                 if not store_id: store_id = order.store_id
 
                 with transaction.atomic():
-                    locked_order = Order.objects.select_for_update().get(id=order.id)
+                    locked_order = Order.objects.select_for_update().get(id=order.id, pk__in=self.get_queryset().values('pk'))
                     current_state = locked_order.state
                     if new_state not in OrderStateMachine.VALID_TRANSITIONS.get(current_state, []):
                         errors.append(f"Order #{oid}: Invalid transition from {current_state}")
@@ -612,10 +716,6 @@ class OrderViewSet(viewsets.ModelViewSet):
                         from payments.models import Payment
                         locked_order.payments.filter(status=Payment.Status.PENDING).update(status=Payment.Status.VERIFIED)
                         
-                        # Explicitly confirm linked reservation
-                        if locked_order.fulfillment_mode == Order.FulfillmentMode.RESERVATION and locked_order.reservation:
-                            locked_order.reservation.status = 'CONFIRMED'
-                            locked_order.reservation.save(update_fields=['status'])
 
                     OrderEventLog.objects.create(order=locked_order, previous_state=current_state, new_state=new_state, notes="Bulk API advance")
 

@@ -8,6 +8,10 @@ class Category(models.Model):
     parent = models.ForeignKey('self', on_delete=models.CASCADE, null=True, blank=True, related_name='subcategories')
     icon = models.CharField(max_length=50, blank=True, default='')
     is_system = models.BooleanField(default=False)
+    rail_image = models.ImageField(
+        upload_to='categories/', max_length=255, blank=True,
+        help_text='Optional image for the category rail. Leave empty to show the default icon.',
+    )
 
     class Meta:
         verbose_name_plural = 'Categories'

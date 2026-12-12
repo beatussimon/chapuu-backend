@@ -4,6 +4,7 @@ from rest_framework.decorators import action
 from django.contrib.auth import get_user_model
 from users.serializers import UserSerializer, StaffSerializer
 from stores.models import Store
+from billing.live import team_changed
 from config.pagination import LargePagination, StandardPagination
 
 
@@ -27,38 +28,37 @@ class StaffManagementViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        if user.role == 'ADMIN':
-            return User.objects.filter(role__in=['CHEF', 'ACCOUNTANT', 'DELIVERY'])
-        # Sellers only see staff belonging to their owned stores
-        owned_stores = Store.objects.filter(owner=user)
-        return User.objects.filter(employed_store__in=owned_stores)
+        staff = User.objects.filter(role__in=['CHEF', 'ACCOUNTANT', 'DELIVERY']).select_related(
+            'employed_store'
+        ).order_by('pk')
+        if user.role in ('ADMIN', 'SUPERUSER') or user.is_superuser:
+            return staff
+        return staff.filter(employed_store__owner=user)
 
     def perform_create(self, serializer):
+        from rest_framework.exceptions import ValidationError
         user = self.request.user
-        if user.role == 'ADMIN':
-            # Admin must specify employed_store in request data
-            serializer.save()
+        stores = Store.objects.filter(is_active=True, billing_paused=False)
+        if user.role not in ('ADMIN', 'SUPERUSER') and not user.is_superuser:
+            stores = stores.filter(owner=user)
+        selected = self.request.data.get('employed_store')
+        if selected is None:
+            store = stores.first() if user.role == 'SELLER' else None
         else:
-            # Seller: automatically link to their first owned store
-            # In a multi-store setup, we'd use a query param or header
-            store = Store.objects.filter(owner=user).first()
-            if not store:
-                from rest_framework.exceptions import ValidationError
-                raise ValidationError("You must own a store to hire staff.")
-            serializer.save(employed_store=store)
+            try:
+                store = stores.filter(pk=int(selected)).first()
+            except (ValueError, TypeError, OverflowError):
+                store = None
+        if not store:
+            raise ValidationError({'employed_store': 'Select an active store you manage.'})
+        serializer.save(employed_store=store)
+        team_changed(store.owner_id)
 
     @action(detail=True, methods=['post'])
     def deactivate(self, request, pk=None):
         staff = self.get_object()
         staff.is_active = False
         staff.save()
-        
-        # Blacklist all refresh tokens for this user
-        from rest_framework_simplejwt.token_blacklist.models import OutstandingToken, BlacklistedToken
-        tokens = OutstandingToken.objects.filter(user=staff)
-        for token in tokens:
-            BlacklistedToken.objects.get_or_create(token=token)
-            
         return Response({"status": "Staff deactivated and sessions terminated."})
 
     @action(detail=True, methods=['post'])
@@ -72,8 +72,8 @@ class StaffManagementViewSet(viewsets.ModelViewSet):
     def reset_password(self, request, pk=None):
         staff = self.get_object()
         new_password = request.data.get('password')
-        if not new_password:
-             return Response({"error": "New password required"}, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(new_password, str) or len(new_password.strip()) < 8:
+            return Response({"error": "Use at least 8 characters."}, status=status.HTTP_400_BAD_REQUEST)
         staff.set_password(new_password)
         staff.save()
         return Response({"status": "Password reset successfully."})
@@ -87,7 +87,10 @@ class UserViewSet(viewsets.ModelViewSet):
     pagination_class = LargePagination
 
     def get_queryset(self):
-        queryset = User.objects.all()
+        queryset = User.objects.order_by('pk')
+        roles = self.request.query_params.get('roles')
+        if self.action == 'list' and roles:
+            queryset = queryset.filter(role__in=roles.split(','))
         search = self.request.query_params.get('search')
         if search:
             from django.db.models import Q
@@ -102,9 +105,9 @@ class UserViewSet(viewsets.ModelViewSet):
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
-        if (instance.role == User.Role.SUPERUSER or instance.is_superuser) and not (request.user.role == User.Role.SUPERUSER or request.user.is_superuser):
+        if (instance.role in (User.Role.ADMIN, User.Role.SUPERUSER) or instance.is_superuser) and not (request.user.role == User.Role.SUPERUSER or request.user.is_superuser):
             return Response(
-                {"detail": "Only the Platform Owner (Superuser) can delete Superuser accounts."},
+                {"detail": "Only the Platform Owner (Superuser) can delete administrator accounts."},
                 status=status.HTTP_403_FORBIDDEN
             )
         return super().destroy(request, *args, **kwargs)
@@ -122,6 +125,8 @@ class CustomerRegistrationView(generics.CreateAPIView):
         # Force the role to CUSTOMER regardless of what is passed in the payload
         data = request.data.copy()
         data['role'] = 'CUSTOMER'
+        data.pop('is_active', None)
+        data.pop('employed_store', None)
         
         serializer = self.get_serializer(data=data)
         serializer.is_valid(raise_exception=True)
@@ -203,12 +208,13 @@ class UserFavoritesView(views.APIView):
             version = uuid.uuid4().hex
             cache.set(f"user_favorites_version_{request.user.id}", version, 86400) # cache for 24h
             
-        cache_key = f"user_favorites_{request.user.id}_v{version}_{lat}_{lng}_{radius}_{page}"
+        listing_version = cache.get('billing_listing_version', 'initial')
+        cache_key = f"user_favorites_{listing_version}_{request.user.id}_v{version}_{lat}_{lng}_{radius}_{page}"
         cached_data = cache.get(cache_key)
         if cached_data is not None:
             return Response(cached_data)
 
-        queryset = request.user.favorite_stores.filter(is_active=True).prefetch_related('payment_methods', 'kitchen_settings')
+        queryset = request.user.favorite_stores.filter(is_active=True, billing_paused=False).prefetch_related('payment_methods', 'kitchen_settings')
         
         # Proximity radius support if lat/lng are passed (like the other store views)
         if lat and lng:
@@ -220,6 +226,8 @@ class UserFavoritesView(views.APIView):
         # Standard pagination
         from config.pagination import StandardPagination
         paginator = StandardPagination()
+        if not queryset.ordered:
+            queryset = queryset.order_by('pk')
         page_qs = paginator.paginate_queryset(queryset, request, view=self)
         if page_qs is not None:
             serializer = StoreSerializer(page_qs, many=True, context={'request': request})
@@ -237,7 +245,7 @@ class UserFavoritesView(views.APIView):
         if not store_id:
             return Response({'error': 'store_id is required'}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            store = Store.objects.get(id=store_id, is_active=True)
+            store = Store.objects.get(id=store_id, is_active=True, billing_paused=False)
         except Store.DoesNotExist:
             return Response({'error': 'Store not found'}, status=status.HTTP_444_NOT_FOUND if False else status.HTTP_404_NOT_FOUND)
         

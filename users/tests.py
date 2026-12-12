@@ -65,6 +65,15 @@ class UserViewSetRBACSecurityTests(APITestCase):
             role=User.Role.CUSTOMER
         )
 
+    def test_owner_filter_narrows_search_before_pagination(self):
+        self.client.force_authenticate(user=self.admin)
+        page = self.client.get('/api/users/', {
+            'roles': 'SELLER,ADMIN', 'search': 'user', 'page_size': 1,
+        })
+        self.assertEqual(page.status_code, status.HTTP_200_OK)
+        self.assertEqual(page.data['count'], 1)
+        self.assertEqual(page.data['results'][0]['id'], self.seller.pk)
+
     def test_admin_cannot_promote_to_admin(self):
         """A regular ADMIN cannot promote a user to ADMIN"""
         self.client.force_authenticate(user=self.admin)

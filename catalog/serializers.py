@@ -1,10 +1,15 @@
 from rest_framework import serializers
 from catalog.models import Product, Category, InventoryStock, Ingredient, RecipeIngredient
 from stores.models import Store
+from catalog.options import validate_product_options
+from catalog.thumbnails import product_thumbnail_url
 
 class ProductSerializer(serializers.ModelSerializer):
+    avg_rating = serializers.FloatField(read_only=True, allow_null=True)
+    review_count = serializers.IntegerField(read_only=True, default=0)
     category_name = serializers.SerializerMethodField()
     image_url = serializers.SerializerMethodField()
+    thumbnail_url = serializers.SerializerMethodField()
     image2_url = serializers.SerializerMethodField()
     stock_quantity = serializers.SerializerMethodField()
     computed_is_available = serializers.SerializerMethodField()
@@ -14,10 +19,13 @@ class ProductSerializer(serializers.ModelSerializer):
         model = Product
         fields = [
             'id', 'store', 'store_id', 'category', 'category_name', 'name', 'description',
-            'price', 'image', 'image_url', 'image2', 'image2_url', 'requires_inventory', 'requires_kitchen',
+            'price', 'image', 'image_url', 'thumbnail_url', 'image2', 'image2_url', 'requires_inventory', 'requires_kitchen',
             'estimated_prep_time_minutes', 'options', 'is_active', 'created_at',
-            'stock_quantity', 'computed_is_available'
+            'stock_quantity', 'computed_is_available', 'avg_rating', 'review_count'
         ]
+
+    def validate_options(self, value):
+        return validate_product_options(value)
 
     def get_category_name(self, obj):
         if obj.category:
@@ -31,6 +39,9 @@ class ProductSerializer(serializers.ModelSerializer):
                 return request.build_absolute_uri(obj.image.url)
             return obj.image.url
         return None
+
+    def get_thumbnail_url(self, obj):
+        return product_thumbnail_url(obj)
 
     def get_image2_url(self, obj):
         if getattr(obj, 'image2', None):
@@ -58,6 +69,20 @@ class ProductSerializer(serializers.ModelSerializer):
                 return False
         return True
 
+def category_image_url(category, request, *, include_children=False):
+    image = category.rail_image
+    if not image:
+        products = Product.objects.filter(is_active=True, store__billing_paused=False).exclude(image='').exclude(image__isnull=True)
+        product = products.filter(category=category).order_by('pk').first()
+        if product is None and include_children:
+            product = products.filter(category__parent=category).order_by('pk').first()
+        image = product.image if product else None
+    if not image:
+        return None
+    url = image.url
+    return request.build_absolute_uri(url) if request else url
+
+
 class SubcategorySerializer(serializers.ModelSerializer):
     product_count = serializers.SerializerMethodField()
     image_url = serializers.SerializerMethodField()
@@ -67,16 +92,11 @@ class SubcategorySerializer(serializers.ModelSerializer):
         fields = ['id', 'name', 'icon', 'parent', 'is_system', 'product_count', 'image_url']
 
     def get_product_count(self, obj):
-        return obj.products.filter(is_active=True).count()
+        return obj.products.filter(is_active=True, store__billing_paused=False).count()
 
     def get_image_url(self, obj):
-        first_prod = obj.products.filter(is_active=True).exclude(image='').exclude(image__isnull=True).first()
-        if first_prod and first_prod.image:
-            request = self.context.get('request')
-            if request:
-                return request.build_absolute_uri(first_prod.image.url)
-            return first_prod.image.url
-        return None
+        return category_image_url(obj, self.context.get('request'))
+
 
 class CategorySerializer(serializers.ModelSerializer):
     product_count = serializers.SerializerMethodField()
@@ -86,7 +106,7 @@ class CategorySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Category
-        fields = '__all__'
+        fields = ('id', 'store', 'name', 'parent', 'icon', 'is_system', 'product_count', 'image_url', 'subcategories')
 
     def get_subcategories(self, obj):
         children = obj.subcategories.all().order_by('id')
@@ -95,24 +115,13 @@ class CategorySerializer(serializers.ModelSerializer):
         return []
 
     def get_product_count(self, obj):
-        direct_count = obj.products.filter(is_active=True).count()
+        direct_count = obj.products.filter(is_active=True, store__billing_paused=False).count()
         subcat_count = Product.objects.filter(category__parent=obj, is_active=True).count()
         return direct_count + subcat_count
 
     def get_image_url(self, obj):
-        first_prod = obj.products.filter(is_active=True).exclude(image='').exclude(image__isnull=True).first()
-        if first_prod and first_prod.image:
-            request = self.context.get('request')
-            if request:
-                return request.build_absolute_uri(first_prod.image.url)
-            return first_prod.image.url
-        subcat_prod = Product.objects.filter(category__parent=obj, is_active=True).exclude(image='').exclude(image__isnull=True).first()
-        if subcat_prod and subcat_prod.image:
-            request = self.context.get('request')
-            if request:
-                return request.build_absolute_uri(subcat_prod.image.url)
-            return subcat_prod.image.url
-        return None
+        return category_image_url(obj, self.context.get('request'), include_children=True)
+
 
 class InventoryStockSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source='product.name', read_only=True)

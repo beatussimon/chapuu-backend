@@ -1,13 +1,31 @@
+import json
+from collections import Counter
+from datetime import timedelta
+from decimal import Decimal
+
+from django.utils import timezone
+from django.db import connection, transaction
+from django.db.models import Q
 from rest_framework import serializers
+
+from catalog.models import InventoryStock, Product, RecipeIngredient
+from catalog.options import MAX_LINE_PRICE, price_options
 from orders.models import Order, OrderItem, OrderRescheduleRequest
-from catalog.serializers import ProductSerializer
-from payments.models import Payment
 
 class OrderItemSerializer(serializers.ModelSerializer):
+    selected_options = serializers.DictField(required=False)
+    expected_unit_price = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=0, required=False, write_only=True,
+    )
+
     class Meta:
         model = OrderItem
-        fields = ['id', 'product', 'quantity', 'unit_price', 'is_ready']
-        read_only_fields = ['is_ready', 'unit_price']
+        fields = [
+            'id', 'product', 'quantity', 'unit_price', 'is_ready',
+            'selected_options', 'expected_unit_price', 'option_summary',
+        ]
+        read_only_fields = ['is_ready', 'unit_price', 'option_summary']
+        extra_kwargs = {'quantity': {'min_value': 1}}
 
     def to_representation(self, instance):
         representation = super().to_representation(instance)
@@ -23,16 +41,29 @@ class OrderRescheduleRequestSerializer(serializers.ModelSerializer):
         model = OrderRescheduleRequest
         fields = ['id', 'requested_time', 'requested_start_time', 'status', 'rejection_reason', 'created_at']
 
+def checkout_rows(query):
+    """Hold catalog data stable while allowing other buyers to read the same rows."""
+    if connection.vendor != 'postgresql':
+        return list(query.select_for_update())
+    sql, params = query.query.sql_with_params()
+    return list(query.model.objects.raw(sql + ' FOR SHARE', params))
+
+
 class OrderSerializer(serializers.ModelSerializer):
+    settlement = serializers.JSONField(source='table_settlement.breakdown', read_only=True, default=None)
+
     items = OrderItemSerializer(many=True)
     table_number = serializers.CharField(source='table.number', read_only=True)
     customer_name = serializers.CharField(source='customer.username', read_only=True)
+    customer_display_name = serializers.SerializerMethodField()
+    customer_contact = serializers.SerializerMethodField()
     reservation_time = serializers.SerializerMethodField()
     reservation_status = serializers.SerializerMethodField()
     reservation_guest_count = serializers.SerializerMethodField()
     has_review = serializers.SerializerMethodField()
     review_details = serializers.SerializerMethodField()
     store_name = serializers.CharField(source='store.name', read_only=True)
+    store_image = serializers.ImageField(source='store.image', read_only=True)
     store_phone = serializers.CharField(source='store.contact_phone', read_only=True)
     store_latitude = serializers.DecimalField(source='store.latitude', read_only=True, max_digits=9, decimal_places=6)
     store_longitude = serializers.DecimalField(source='store.longitude', read_only=True, max_digits=9, decimal_places=6)
@@ -43,17 +74,39 @@ class OrderSerializer(serializers.ModelSerializer):
     class Meta:
         model = Order
         fields = [
-            'id', 'store', 'store_name', 'store_phone', 'store_latitude', 'store_longitude', 'store_location', 'store_directions', 'customer', 'customer_name', 'table', 'table_number', 'reservation', 'reservation_time', 'reservation_status', 'reservation_guest_count', 'state', 
-            'fulfillment_mode', 'customer_phone', 'delivery_location', 'delivery_latitude', 'delivery_longitude', 'delivery_directions', 'total_amount', 'discount_amount', 'pos_custom_items', 'delivery_fee', 'delivery_fee_status', 'created_at', 
+            'id', 'settlement', 'store', 'store_name', 'store_image', 'store_phone', 'store_latitude', 'store_longitude', 'store_location', 'store_directions', 'customer', 'customer_name', 'customer_display_name', 'customer_contact', 'table', 'table_number', 'reservation', 'reservation_time', 'reservation_status', 'reservation_guest_count', 'state',
+            'fulfillment_mode', 'customer_phone', 'delivery_location', 'delivery_latitude', 'delivery_longitude', 'delivery_directions', 'total_amount', 'discount_amount', 'pos_custom_items', 'delivery_fee', 'delivery_fee_status', 'created_at',
             'updated_at', 'scheduled_time', 'is_instant_payment', 'items', 'payment_message', 'payment_receipt', 'has_review', 'review_details',
-            'delivery_code', 'delivery_code_attempts', 'is_locked', 'is_suspicious', 'prep_time_option', 'scheduled_start_time', 
+            'delivery_code', 'delivery_code_attempts', 'is_locked', 'is_suspicious', 'prep_time_option', 'scheduled_start_time',
             'reschedule_requested_time', 'reschedule_requested_start_time', 'reschedule_status', 'reschedule_rejection_reason', 'reschedule_count', 'reschedule_request_count', 'reschedule_requests'
         ]
         read_only_fields = [
-            'state', 'total_amount', 'customer', 'created_at', 'updated_at', 
+            'state', 'total_amount', 'customer', 'created_at', 'updated_at',
             'delivery_code', 'delivery_code_attempts', 'is_locked', 'is_suspicious', 'reschedule_status', 'reschedule_rejection_reason', 'reschedule_count', 'reschedule_request_count', 'delivery_fee_status'
         ]
 
+
+    def get_customer_display_name(self, obj):
+        if obj.is_instant_payment:
+            message = obj.payment_message or ''
+            if message.startswith('POS Terminal: '):
+                return message.partition(': ')[2].strip() or 'Walk-in'
+            return 'Walk-in'
+        if not obj.customer:
+            return None
+        return obj.customer.get_full_name() or obj.customer.username
+
+    def get_customer_contact(self, obj):
+        if obj.customer_phone or obj.is_instant_payment or not obj.customer:
+            return None
+        user = getattr(self.context.get('request'), 'user', None)
+        if user and user.is_authenticated and (
+            user.pk == obj.store.owner_id or
+            (user.role == 'ACCOUNTANT' and user.employed_store_id == obj.store_id) or
+            user.role in ('ADMIN', 'SUPERUSER') or user.is_superuser
+        ):
+            return obj.customer.phone_number
+        return None
 
     def get_has_review(self, obj):
         return hasattr(obj, 'review')
@@ -82,10 +135,33 @@ class OrderSerializer(serializers.ModelSerializer):
             }
         return None
 
+    def validate_payment_receipt(self, value):
+        from config.receipts import validate_receipt
+        return validate_receipt(value)
+
+    def to_internal_value(self, data):
+        # A multipart order carries nested items as JSON alongside its uploaded image.
+        if self.instance is None and hasattr(data, 'getlist') and 'order_payload' in data:
+            try:
+                payload = json.loads(data['order_payload'])
+            except (ValueError, TypeError):
+                payload = None
+            if not isinstance(payload, dict):
+                raise serializers.ValidationError({'order_payload': 'Invalid order details.'})
+            if not data.get('payment_receipt'):
+                raise serializers.ValidationError({'payment_receipt': 'Attach the receipt again.'})
+            data = {**payload, 'payment_receipt': data['payment_receipt']}
+        return super().to_internal_value(data)
+
     def validate(self, data):
         is_instant = data.get('is_instant_payment', False)
         fulfillment_mode = data.get('fulfillment_mode', '')
         payment_message = data.get('payment_message', '').strip() if data.get('payment_message') else ''
+
+        if self.instance and ('reservation' in data or self.instance.reservation_id):
+            raise serializers.ValidationError('Manage this booking from Reservations.')
+        if (fulfillment_mode == Order.FulfillmentMode.RESERVATION) != bool(data.get('reservation')):
+            raise serializers.ValidationError('Choose a confirmed reservation first.')
 
         # Dine-in Table validation based on store settings
         if fulfillment_mode == Order.FulfillmentMode.DINE_IN:
@@ -96,12 +172,15 @@ class OrderSerializer(serializers.ModelSerializer):
                     "table": "Table selection is required for dine-in at this store."
                 })
 
-        # Transaction ID / Proof of Payment is mandatory for non-instant payments
-        if not is_instant and not payment_message:
-            raise serializers.ValidationError({
-                "payment_message": "Transaction ID or proof of payment is required."
-            })
-        
+        if self.instance is None and not is_instant:
+            errors = {}
+            if not payment_message:
+                errors['payment_message'] = 'Enter a transaction ID or payment message.'
+            if not data.get('payment_receipt'):
+                errors['payment_receipt'] = 'Attach an image of your payment receipt.'
+            if errors:
+                raise serializers.ValidationError(errors)
+
         if fulfillment_mode == Order.FulfillmentMode.DELIVERY:
             if not data.get('delivery_latitude') or not data.get('delivery_longitude'):
                 raise serializers.ValidationError({
@@ -148,85 +227,131 @@ class OrderSerializer(serializers.ModelSerializer):
         return data
 
     def create(self, validated_data):
-        items_data = validated_data.pop('items')
-        
-        # Sort items_data by product ID to prevent deadlocks from concurrent different-ordered checkouts
-        items_data = sorted(items_data, key=lambda x: x['product'].id)
-        
-        from catalog.models import InventoryStock
-        from datetime import timedelta
-        from django.db import transaction
-        
+        submitted_items = validated_data.pop('items')
+        store = validated_data['store']
+
         with transaction.atomic():
+            if not checkout_rows(type(store).objects.only("pk").filter(
+                    pk=store.pk, is_active=True, billing_paused=False)):
+                raise serializers.ValidationError({"store": "This store is not accepting orders."})
+            if validated_data.get('reservation'):
+                from reservations.models import Reservation
+                booking = Reservation.objects.select_for_update().filter(
+                    pk=validated_data['reservation'].pk, store=store, customer=validated_data.get('customer'),
+                    status='CONFIRMED', verified_at__isnull=False, reservation_time__gt=timezone.now()
+                ).first()
+                if not submitted_items:
+                    raise serializers.ValidationError('Choose food for the table first.')
+                if not booking or hasattr(booking, 'linked_order') or validated_data.get('is_instant_payment'):
+                    raise serializers.ValidationError('Choose an unused confirmed reservation at this restaurant.')
+                validated_data.update(table=booking.table, scheduled_time=booking.reservation_time, prep_time_option='DYNAMIC')
+            # Re-read and lock catalog prices/options so they cannot change during checkout.
+            products = {
+                product.pk: product
+                for product in checkout_rows(Product.objects.filter(
+                    pk__in=[item['product'].pk for item in submitted_items],
+                    store=store,
+                    is_active=True,
+                ).order_by('pk'))
+            }
             processed_items = []
-            total = 0
-            for item_data in items_data:
-                product = item_data['product']
-                quantity = item_data['quantity']
-                
-                # Check and deduct direct stock atomically with row lock
-                if product.requires_inventory:
-                    try:
-                        stock = InventoryStock.objects.select_for_update().get(product=product)
-                        if stock.quantity < quantity:
-                            raise serializers.ValidationError(f"Only {stock.quantity} available for {product.name}.")
-                        stock.quantity -= quantity
-                        stock.save(update_fields=['quantity'])
-                    except InventoryStock.DoesNotExist:
-                        raise serializers.ValidationError(f"Product {product.name} is out of stock.")
-                
-                # Check and deduct recipe ingredients atomically with row locks
-                if product.requires_kitchen:
-                    for recipe_item in product.recipe_ingredients.select_related('ingredient').all():
-                        ingredient = recipe_item.ingredient
-                        try:
-                            stock = InventoryStock.objects.select_for_update().get(ingredient=ingredient)
-                            required_qty = recipe_item.quantity_required * quantity
-                            if stock.quantity < required_qty:
-                                raise serializers.ValidationError(f"Insufficient ingredients for {product.name}.")
-                            stock.quantity -= required_qty
-                            stock.save(update_fields=['quantity'])
-                        except InventoryStock.DoesNotExist:
-                            raise serializers.ValidationError(f"Ingredient {ingredient.name} is out of stock.")
-                
-                # Query db product directly to bypass any user-submitted unit_price values
-                catalog_price = product.price
-                item_data['unit_price'] = catalog_price
-                total += catalog_price * quantity
-                processed_items.append(item_data)
-                
-            pos_custom_items = validated_data.get('pos_custom_items') or []
-            for custom_item in pos_custom_items:
-                price = float(custom_item.get('price', 0))
-                qty = int(custom_item.get('quantity', 1))
-                total += price * qty
-                
-            discount_amount = float(validated_data.get('discount_amount', 0))
-            total = max(0, float(total) - discount_amount)
-            
-            # Set calculated scheduled_start_time dynamically using historical averages
+            quantities = Counter()
+            total = Decimal('0')
+            for index, item in enumerate(submitted_items):
+                product = products.get(item['product'].pk)
+                if not product:
+                    raise serializers.ValidationError({
+                        f'items.{index}.product': 'The selected product is unavailable from this store.',
+                    })
+                try:
+                    selected, summary, unit_price = price_options(product, item.get('selected_options', {}))
+                except serializers.ValidationError as error:
+                    raise serializers.ValidationError({f'items.{index}.selected_options': error.detail}) from error
+                expected = item.get('expected_unit_price')
+                if expected is not None and expected != unit_price:
+                    raise serializers.ValidationError({
+                        f'items.{index}.expected_unit_price':
+                            f'The price for {product.name} changed to {unit_price:.2f}. Refresh the menu and try again.',
+                    })
+
+                quantity = item.get('quantity', 1)
+                quantities[product.pk] += quantity
+                total += unit_price * quantity
+                processed_items.append({
+                    'product': product,
+                    'quantity': quantity,
+                    'unit_price': unit_price,
+                    'selected_options': selected,
+                    'option_summary': summary,
+                })
+
+            for custom_item in validated_data.get('pos_custom_items') or []:
+                price = Decimal(str(custom_item.get('price', 0)))
+                quantity = int(custom_item.get('quantity', 1))
+                total += price * quantity
+            total = max(Decimal('0'), total - Decimal(str(validated_data.get('discount_amount', 0))))
+            if total > MAX_LINE_PRICE:
+                raise serializers.ValidationError({'items': 'This order exceeds the maximum order amount.'})
+
+            if validated_data.get('reservation') and total <= 0:
+                raise serializers.ValidationError('The meal total must be positive.')
+            self.deduct_stock(products, quantities)
+
             scheduled_time = validated_data.get('scheduled_time')
-            prep_option = validated_data.get('prep_time_option', 'DYNAMIC')
-            if scheduled_time:
-                if prep_option == 'DYNAMIC':
-                    max_prep = max((i['product'].get_average_prep_time() for i in processed_items), default=0)
-                    validated_data['scheduled_start_time'] = scheduled_time - timedelta(minutes=max_prep)
-                else:
-                    # For CUSTOM option, use submitted scheduled_start_time (already validated)
-                    pass
+            if scheduled_time and validated_data.get('prep_time_option', 'DYNAMIC') == 'DYNAMIC':
+                max_prep = max((product.get_average_prep_time() for product in products.values()), default=0)
+                validated_data['scheduled_start_time'] = scheduled_time - timedelta(minutes=max_prep)
 
             order = Order.objects.create(total_amount=total, **validated_data)
-            
-            for item_data in processed_items:
-                OrderItem.objects.create(order=order, **item_data)
-            
+            OrderItem.objects.bulk_create([OrderItem(order=order, **item) for item in processed_items])
             return order
+
+    @staticmethod
+    def deduct_stock(products, quantities):
+        direct_quantities = {
+            pk: quantity for pk, quantity in quantities.items() if products[pk].requires_inventory
+        }
+        ingredient_quantities = Counter()
+        ingredient_names = {}
+        kitchen = [pk for pk in quantities if products[pk].requires_kitchen]
+        for recipe in RecipeIngredient.objects.filter(product_id__in=kitchen).select_related('ingredient'):
+            ingredient_quantities[recipe.ingredient_id] += recipe.quantity_required * quantities[recipe.product_id]
+            ingredient_names[recipe.ingredient_id] = recipe.ingredient.name
+
+        if not direct_quantities and not ingredient_quantities:
+            return
+
+        # Lock all stock rows in one consistent order, including shared recipe ingredients.
+        stocks = list(InventoryStock.objects.select_for_update().filter(
+            Q(product_id__in=direct_quantities) | Q(ingredient_id__in=ingredient_quantities),
+        ).order_by('pk'))
+        product_stock = {stock.product_id: stock for stock in stocks if stock.product_id is not None}
+        ingredient_stock = {stock.ingredient_id: stock for stock in stocks if stock.ingredient_id is not None}
+
+        for pk, required in direct_quantities.items():
+            stock = product_stock.get(pk)
+            if stock is None:
+                raise serializers.ValidationError(f'Product {products[pk].name} is out of stock.')
+            if stock.quantity < required:
+                raise serializers.ValidationError(f'Only {stock.quantity} available for {products[pk].name}.')
+            stock.quantity -= required
+        for pk, required in ingredient_quantities.items():
+            stock = ingredient_stock.get(pk)
+            if stock is None or stock.quantity < required:
+                raise serializers.ValidationError(f'Insufficient stock for ingredient {ingredient_names[pk]}.')
+            stock.quantity -= required
+
+        InventoryStock.objects.bulk_update(stocks, ['quantity'])
 
     def to_representation(self, instance):
         representation = super().to_representation(instance)
-        # Handoff PIN Protection: Only show delivery code if order is ready, out for delivery, or completed
-        if instance.state not in ['READY', 'OUT_FOR_DELIVERY', 'COMPLETED']:
-            representation['delivery_code'] = "------"
+        if representation.get('payment_receipt'):
+            representation['payment_receipt'] = f'/api/orders/{instance.pk}/proof/'
+        user = getattr(self.context.get('request'), 'user', None)
+        if not (user and user.is_authenticated and user.pk == instance.customer_id
+                and not instance.is_instant_payment
+                and instance.state in (Order.State.READY, Order.State.OUT_FOR_DELIVERY)):
+            representation.pop('delivery_code', None)
         return representation
 
 
@@ -234,7 +359,8 @@ class PublicOrderItemSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source='product.name', read_only=True)
     class Meta:
         model = OrderItem
-        fields = ['product_name', 'quantity']
+        fields = ['product_name', 'quantity', 'option_summary']
+        read_only_fields = fields
 
 class PublicOrderSerializer(serializers.ModelSerializer):
     items = PublicOrderItemSerializer(many=True, read_only=True)
@@ -249,3 +375,51 @@ class PublicOrderSerializer(serializers.ModelSerializer):
         if obj.customer and obj.customer.username:
             return obj.customer.username[0].upper() + "."
         return "A."
+
+
+class DeliveryItemSerializer(PublicOrderItemSerializer):
+    class Meta(PublicOrderItemSerializer.Meta):
+        fields = ['id', 'product_name', 'quantity', 'option_summary']
+        read_only_fields = fields
+
+
+class DeliveryOrderSerializer(serializers.ModelSerializer):
+    store_name = serializers.CharField(source='store.name', read_only=True)
+    items = DeliveryItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Order
+        fields = ['id', 'store', 'store_name', 'state', 'fulfillment_mode', 'items',
+                  'customer_phone', 'delivery_location', 'delivery_latitude',
+                  'delivery_longitude', 'delivery_directions']
+        read_only_fields = fields
+
+
+class KitchenOrderSerializer(OrderSerializer):
+    class Meta(OrderSerializer.Meta):
+        fields = ['id', 'store', 'store_name', 'state', 'fulfillment_mode', 'items', 'table_number',
+                  'pos_custom_items', 'created_at', 'updated_at', 'scheduled_time', 'scheduled_start_time',
+                  'reservation_time', 'reservation_guest_count', 'reservation_status', 'is_locked',
+                  'is_instant_payment', 'total_amount', 'customer_display_name']
+        read_only_fields = fields
+
+
+class MerchantReceiptSerializer(OrderSerializer):
+    """Only the fields used for fulfillment and thermal receipts."""
+    class Meta(OrderSerializer.Meta):
+        fields = ['id', 'store', 'store_name', 'store_phone', 'store_location', 'created_at',
+                  'table_number', 'customer_display_name', 'customer_phone', 'customer_contact',
+                  'state', 'fulfillment_mode', 'items', 'pos_custom_items', 'total_amount',
+                  'delivery_fee', 'discount_amount', 'settlement', 'delivery_location', 'delivery_directions']
+        read_only_fields = fields
+
+
+class SupportOrderSerializer(serializers.ModelSerializer):
+    store_name = serializers.CharField(source='store.name', read_only=True)
+    customer_name = serializers.CharField(source='customer.username', read_only=True)
+
+    class Meta:
+        model = Order
+        fields = ['id', 'store', 'store_name', 'customer_name', 'fulfillment_mode', 'state',
+                  'is_locked', 'delivery_code_attempts']
+        read_only_fields = fields

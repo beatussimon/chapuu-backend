@@ -58,6 +58,7 @@ class PlatformAnalyticsViewSet(viewsets.ViewSet):
             'gpv': float(gpv),
             'platform_commission': float(platform_commission),
             'active_merchants_count': active_merchants_count,
+            'total_users_count': User.objects.count(),
             'customer_count': customer_count,
             'staff_count': staff_count,
         }

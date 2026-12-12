@@ -23,6 +23,7 @@ class Store(models.Model):
     contact_email = models.EmailField(blank=True, null=True)
     image = models.ImageField(upload_to='stores/', null=True, blank=True)
     is_active = models.BooleanField(default=True)
+    billing_paused = models.BooleanField(default=False, editable=False)
     is_open = models.BooleanField(default=True, help_text="Store open/closed status toggle.")
     working_hours = models.CharField(max_length=255, default="08:00 AM - 10:00 PM", help_text="e.g. 08:00 AM - 10:00 PM")
     base_delivery_fee = models.DecimalField(max_digits=10, decimal_places=2, default=0.0)
@@ -32,7 +33,7 @@ class Store(models.Model):
 
     def save(self, *args, **kwargs):
         # Auto-compress store image to WebP on upload
-        if self.image and hasattr(self.image, 'file'):
+        if self.image and not self.image._committed:
             try:
                 compressed = compress_image(self.image)
                 if compressed and compressed is not self.image:
@@ -64,6 +65,28 @@ class GlobalPaymentMethod(models.Model):
         return self.name
 
 class StorePaymentMethod(models.Model):
+    @classmethod
+    def transfer_methods(cls, store_id):
+        from django.db.models.functions import Trim
+        return cls.objects.filter(
+            models.Q(global_payment_method__isnull=True) |
+            models.Q(global_payment_method__is_active=True, global_payment_method__requires_account_details=True),
+            store_id=store_id, is_active=True, account_number__isnull=False,
+        ).alias(number=Trim("account_number")).exclude(number="").order_by("pk")
+
+    @classmethod
+    def payment_numbers(cls, store_id):
+        numbers = []
+        for method in cls.transfer_methods(store_id).select_related('global_payment_method'):
+            template = method.global_payment_method
+            row = dict(provider=template.name if template else method.provider,
+                       account_name=method.account_name, account_number=method.account_number)
+            if template and template.logo:
+                row['logo_url'] = template.logo.url
+            numbers.append(row)
+        return numbers
+
+
     store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name='payment_methods')
     global_payment_method = models.ForeignKey(
         GlobalPaymentMethod,
@@ -330,3 +353,12 @@ class StoreDeliveryDistanceRate(models.Model):
 
     def __str__(self):
         return f"{self.store.name} - {self.distance_km}km: TSh {self.fee}"
+
+
+class TVSettings(models.Model):
+    store = models.OneToOneField(Store, on_delete=models.CASCADE, related_name='tv_settings')
+    mode = models.CharField(max_length=12, choices=[('hybrid', 'Hybrid'), ('orders', 'Order board'), ('menu', 'Digital menu')])
+    seconds = models.PositiveSmallIntegerField(default=10)
+    sound = models.BooleanField(default=True)
+    show_ads = models.BooleanField(default=True)
+    featured = models.JSONField(default=list, blank=True)

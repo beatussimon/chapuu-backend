@@ -111,6 +111,8 @@ class OrderItem(models.Model):
     product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='order_items')
     quantity = models.PositiveIntegerField(default=1)
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+    selected_options = models.JSONField(default=dict, blank=True)
+    option_summary = models.JSONField(default=list, blank=True)
     
     # Track kitchen status at the item level
     is_ready = models.BooleanField(default=False)
@@ -144,3 +146,15 @@ class OrderRescheduleRequest(models.Model):
 
     def __str__(self):
         return f"Reschedule Request for Order #{self.order.id} - {self.status}"
+
+
+class CheckoutRequest(models.Model):
+    customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    key = models.UUIDField()
+    digest = models.CharField(max_length=64)
+    order = models.OneToOneField(Order, null=True, on_delete=models.CASCADE)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['customer', 'key'], name='checkout_customer_key')
+        ]

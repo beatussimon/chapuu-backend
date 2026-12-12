@@ -26,17 +26,50 @@ def expire_unpaid_orders():
 
 @shared_task
 def expire_no_show_reservations():
-    """
-    Cancels reservations if the guest hasn't arrived within 30 minutes of 
-    their scheduled time.
-    """
-    expiry_time = timezone.now() - timedelta(minutes=30)
-    no_shows = Reservation.objects.filter(
-        status__in=[Reservation.Status.CONFIRMED, Reservation.Status.PENDING],
-        reservation_time__lte=expiry_time
-    )
+    from reservations.lifecycle import expire
+    expire()
 
-    for res in no_shows:
-        res.status = Reservation.Status.NO_SHOW
-        res.save(update_fields=['status'])
-        logger.info(f"Reservation {res.id} marked as NO_SHOW.")
+
+@shared_task(ignore_result=True)
+def send_order_push(order_id, expected_state):
+    # Do not send stale delivery updates after a later transition.
+    order = Order.objects.select_related('store').filter(
+        pk=order_id, state=expected_state, customer__isnull=False
+    ).first()
+    if not order:
+        return
+    try:
+        from users.models import PushDevice
+        import requests
+
+        devices = PushDevice.objects.filter(user_id=order.customer_id)
+        if devices.exists():
+            messages = []
+
+            title = f"Order Update: {order.store.name}"
+            body = f"Your order is now {order.get_state_display()}."
+
+            for device in devices:
+                messages.append({
+                    'to': device.push_token,
+                    'sound': 'default',
+                    'title': title,
+                    'body': body,
+                    'data': {'orderId': order.id, 'state': order.state},
+                })
+
+            response = requests.post(
+                'https://exp.host/--/api/v2/push/send',
+                headers={
+                    'Accept': 'application/json',
+                    'Accept-encoding': 'gzip, deflate',
+                    'Content-Type': 'application/json',
+                },
+                json=messages,
+                timeout=5
+            )
+            response.raise_for_status()
+    except Exception as e:
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.error(f"Failed to send push notification for Order #{order.id}: {str(e)}")

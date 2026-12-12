@@ -9,7 +9,7 @@ from users.models import User
 from stores.models import Store, KitchenSettings
 from catalog.models import Product
 from orders.models import Order, OrderItem
-from billing.models import CommissionLedgerEntry, MonthlyInvoice
+from billing.models import CommissionLedgerEntry, CommissionPayment, MonthlyInvoice
 from payments.models import Payment, Refund
 from orders.services import OrderStateMachine
 
@@ -64,7 +64,8 @@ class BillingAndVerificationTests(TestCase):
                 }
             ]
         }
-        response = self.client.post(url, payload, format='json')
+        from orders.tests import submit_with_receipt
+        response = submit_with_receipt(self.client, url, payload)
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         
         # Verify order total and items are priced at 15.50, not 5.00
@@ -247,3 +248,57 @@ class BillingAndVerificationTests(TestCase):
         refund = Refund.objects.filter(payment__order=order).first()
         self.assertIsNotNone(refund)
         self.assertEqual(refund.amount, Decimal('180.00')) # 90% of 200
+
+
+class AdminBillingDashboardTests(TestCase):
+    client_class = APIClient
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = User.objects.create_user(username='billing-admin', role=User.Role.ADMIN)
+        cls.seller = User.objects.create_user(username='first-seller', role=User.Role.SELLER)
+        cls.other_seller = User.objects.create_user(username='second-seller', role=User.Role.SELLER)
+        first_store = Store.objects.create(name='First store', owner=cls.seller)
+        second_store = Store.objects.create(name='Second store', owner=cls.other_seller)
+        cls.first_invoice = MonthlyInvoice.objects.create(
+            store=first_store, year=2026, month=1, total_commission=Decimal('4.25'),
+            due_date=timezone.now().date(), status=MonthlyInvoice.Status.OVERDUE,
+        )
+        cls.other_invoice = MonthlyInvoice.objects.create(
+            store=second_store, year=2026, month=1, total_commission=Decimal('12.75'),
+            due_date=timezone.now().date(), status=MonthlyInvoice.Status.PAID,
+        )
+
+    def test_review_queue_filters_status_before_paginating_and_preserves_seller_scope(self):
+        for index in range(11):
+            CommissionPayment.objects.create(
+                invoice=self.first_invoice, amount=1, transaction_id=f'pending-{index}',
+            )
+        CommissionPayment.objects.create(invoice=self.other_invoice, amount=1, transaction_id='other-pending')
+        CommissionPayment.objects.create(
+            invoice=self.first_invoice, amount=1, transaction_id='approved',
+            status=CommissionPayment.Status.APPROVED,
+        )
+        url = reverse('commissionpayment-list')
+        self.client.force_authenticate(user=self.admin)
+        page = self.client.get(url, {'status': CommissionPayment.Status.PENDING, 'page': 2})
+        self.assertEqual(page.status_code, status.HTTP_200_OK)
+        self.assertEqual(page.data['count'], 12)
+        self.assertEqual(len(page.data['results']), 2)
+        self.assertTrue(all(row['status'] == CommissionPayment.Status.PENDING for row in page.data['results']))
+        self.assertEqual(self.client.get(url).data['count'], 13)
+
+        self.client.force_authenticate(user=self.seller)
+        page = self.client.get(url, {'status': CommissionPayment.Status.PENDING})
+        self.assertEqual(page.status_code, status.HTTP_200_OK)
+        self.assertEqual(page.data['count'], 11)
+        self.assertTrue(all(row['invoice'] == self.first_invoice.pk for row in page.data['results']))
+
+    def test_invoice_totals_include_stores_outside_the_current_search(self):
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(reverse('platformbillingoverview-list'), {
+            'search': 'First store', 'page_size': 1,
+        })
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['totals'], {'amount_owed': 4.25, 'total_paid': 12.75})

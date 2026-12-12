@@ -5,6 +5,15 @@ from catalog.models import Category, Product, Ingredient, InventoryStock, Recipe
 class CategoryAdmin(admin.ModelAdmin):
     list_display = ('name', 'store')
     list_filter = ('store',)
+    fields = ('name', 'parent', 'store', 'icon', 'is_system', 'rail_image')
+
+    def get_form(self, request, obj=None, **kwargs):
+        form = super().get_form(request, obj, **kwargs)
+        if 'rail_image' in form.base_fields:
+            form.base_fields['rail_image'].help_text = (
+                'Optional. Leave empty to use a product photo, or the default icon if there is no photo.'
+            )
+        return form
 
 @admin.register(Product)
 class ProductAdmin(admin.ModelAdmin):

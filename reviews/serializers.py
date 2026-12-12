@@ -5,17 +5,36 @@ class StoreReviewSerializer(serializers.ModelSerializer):
     customer_username = serializers.SerializerMethodField()
     customer_name = serializers.SerializerMethodField()
     customer_profile_picture = serializers.SerializerMethodField()
-    items_reviewed = serializers.SerializerMethodField()
-    customer_phone = serializers.SerializerMethodField()
-    delivery_location = serializers.SerializerMethodField()
-    fulfillment_mode = serializers.SerializerMethodField()
-
     product_name = serializers.CharField(source='product.name', read_only=True)
 
     class Meta:
         model = StoreReview
-        fields = ['id', 'store', 'customer', 'customer_username', 'customer_name', 'customer_profile_picture', 'order', 'product', 'product_name', 'items_reviewed', 'customer_phone', 'delivery_location', 'fulfillment_mode', 'rating', 'comment', 'created_at']
-        read_only_fields = ['customer', 'created_at']
+        fields = ('id', 'store', 'customer_username', 'customer_name', 'customer_profile_picture',
+                  'order', 'product', 'product_name', 'rating', 'comment', 'created_at')
+        extra_kwargs = {'order': {'write_only': True}}
+
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get('request')
+        if request and request.method == 'POST':
+            from orders.models import Order
+            fields['order'].queryset = Order.objects.filter(customer=request.user, state='COMPLETED')
+            fields['order'].required = True
+            fields['order'].allow_null = False
+        return fields
+
+    def validate(self, attrs):
+        if self.instance:
+            for key in ('store', 'order', 'product'):
+                if key in attrs and attrs[key] != getattr(self.instance, key):
+                    raise serializers.ValidationError({key: 'Review links cannot be changed.'})
+        order = attrs.get('order')
+        if order and not self.instance:
+            if order.store_id != attrs['store'].pk:
+                raise serializers.ValidationError({'store': 'Choose the store from this order.'})
+            if attrs.get('product') and not order.items.filter(product=attrs['product']).exists():
+                raise serializers.ValidationError({'product': 'Choose an item from this order.'})
+        return attrs
 
     def validate_comment(self, value):
         if not value or not value.strip():
@@ -49,36 +68,3 @@ class StoreReviewSerializer(serializers.ModelSerializer):
         except Exception:
             pass
         return None
-
-    def get_items_reviewed(self, obj):
-        try:
-            if obj.order:
-                return [item.product.name for item in obj.order.items.all()]
-        except Exception:
-            pass
-        return []
-
-    def get_customer_phone(self, obj):
-        try:
-            if obj.order:
-                return obj.order.customer_phone
-        except Exception:
-            pass
-        return None
-
-    def get_delivery_location(self, obj):
-        try:
-            if obj.order:
-                return obj.order.delivery_location
-        except Exception:
-            pass
-        return None
-
-    def get_fulfillment_mode(self, obj):
-        try:
-            if obj.order:
-                return obj.order.fulfillment_mode
-        except Exception:
-            pass
-        return None
-

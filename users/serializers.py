@@ -4,11 +4,18 @@ from django.contrib.auth import get_user_model
 User = get_user_model()
 
 class UserSerializer(serializers.ModelSerializer):
+    billing_paused = serializers.SerializerMethodField()
+
+    def get_billing_paused(self, obj):
+        request = self.context.get('request')
+        return bool(request and request.user.pk == obj.pk and obj.role == 'CUSTOMER'
+                    and obj.stores.filter(billing_paused=True).exists())
+
     password = serializers.CharField(write_only=True, required=False)
 
     class Meta:
         model = User
-        fields = ('id', 'username', 'password', 'role', 'phone_number', 'employed_store', 'loyalty_points', 
+        fields = ('id', 'billing_paused', 'is_active', 'username', 'password', 'role', 'phone_number', 'employed_store', 'loyalty_points', 
                   'first_name', 'last_name', 'email', 'accepted_liability_policy', 'policy_accepted_at', 'profile_picture', 'favorite_stores')
         read_only_fields = ('loyalty_points', 'policy_accepted_at', 'favorite_stores')
 
@@ -44,9 +51,20 @@ class UserSerializer(serializers.ModelSerializer):
                     if new_role and new_role != self.instance.role:
                         raise serializers.ValidationError({"role": "You cannot change your own role."})
                     new_store = attrs.get('employed_store')
-                    if new_store and new_store != self.instance.employed_store:
+                    if 'employed_store' in attrs and new_store != self.instance.employed_store:
                         raise serializers.ValidationError({"employed_store": "You cannot change your employed store."})
 
+                if 'is_active' in attrs and (
+                    current_user.pk == self.instance.pk or current_user.role not in ('ADMIN', 'SUPERUSER')
+                ):
+                    raise serializers.ValidationError({'is_active': 'Only another administrator can change account access.'})
+                if new_role and current_user.pk == self.instance.pk and new_role != self.instance.role:
+                    raise serializers.ValidationError({'role': 'Another platform owner must change your role.'})
+                if new_role and new_role != self.instance.role:
+                    if new_role not in ('CHEF', 'ACCOUNTANT', 'DELIVERY'):
+                        attrs['employed_store'] = None
+                    if new_role == 'SELLER' and self.instance.stores.filter(billing_paused=True).exists():
+                        raise serializers.ValidationError({'role': 'Review overdue payments in Commissions first.'})
                 # Update case:
                 # If target is SUPERUSER or ADMIN, only SUPERUSER can edit them
                 if (self.instance.role in [User.Role.SUPERUSER, User.Role.ADMIN] or self.instance.is_superuser) and not (current_user.role == User.Role.SUPERUSER or current_user.is_superuser):
@@ -74,6 +92,9 @@ class UserSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         password = validated_data.pop('password', None)
+        if 'role' in validated_data:
+            instance.is_superuser = validated_data['role'] == User.Role.SUPERUSER
+            instance.is_staff = validated_data['role'] in (User.Role.SUPERUSER, User.Role.ADMIN, User.Role.CHAPUUSTAFF)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         if password:
@@ -82,11 +103,12 @@ class UserSerializer(serializers.ModelSerializer):
         return instance
 
 class StaffSerializer(serializers.ModelSerializer):
-    password = serializers.CharField(write_only=True, required=False)
-    
+    password = serializers.CharField(write_only=True, min_length=8, trim_whitespace=False)
+    store_name = serializers.CharField(source='employed_store.name', read_only=True)
+
     class Meta:
         model = User
-        fields = ('id', 'username', 'password', 'first_name', 'last_name', 'email', 'role', 'phone_number', 'is_active', 'employed_store')
+        fields = ('id', 'username', 'password', 'first_name', 'last_name', 'email', 'role', 'phone_number', 'is_active', 'employed_store', 'store_name')
         read_only_fields = ('employed_store',)
 
     def validate_role(self, value):
@@ -94,14 +116,16 @@ class StaffSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Only staff roles (CHEF, ACCOUNTANT, DELIVERY) can be managed here.")
         return value
 
+    def validate_password(self, value):
+        if len(value.strip()) < 8:
+            raise serializers.ValidationError("Use at least 8 characters.")
+        return value
+
     def create(self, validated_data):
-        # Store is assigned in the ViewSet based on the Seller's owned store
+        return User.objects.create_user(**validated_data)
+
+    def update(self, instance, validated_data):
         password = validated_data.pop('password', None)
-        user = User.objects.create(**validated_data)
         if password:
-            user.set_password(password)
-        else:
-            # Default password if not provided
-            user.set_password("Chapuu123!")
-        user.save()
-        return user
+            instance.set_password(password)
+        return super().update(instance, validated_data)

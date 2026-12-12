@@ -6,7 +6,7 @@ from rest_framework.test import APIClient
 from django.urls import reverse
 
 class OrderVisibilityTest(TestCase):
-    def test_seller1_visibility(self):
+    def test_seller_ownership_and_assigned_accountant_visibility(self):
         # Setup
         seller1 = User.objects.create_user(username='seller1', password='pw', role='SELLER')
         store1 = Store.objects.create(name='Main Store', owner=seller1)
@@ -26,15 +26,17 @@ class OrderVisibilityTest(TestCase):
         client.force_authenticate(user=seller2)
         res = client.get(reverse('order-list') + '?no_pagination=true&exclude_inactive=true&store=' + str(store2.id))
         
-        print("SELLER2 ORDERS:", len(res.data))
-        if res.data:
-            print("ORDER ID:", res.data[0]['id'])
-        
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual([row['id'] for row in res.data], [order28.pk])
+
+        # The seller workspace follows ownership. Staff assignments apply only to staff roles.
         seller1.employed_store = store2
         seller1.save()
-        
         client.force_authenticate(user=seller1)
-        res1 = client.get(reverse('order-list') + '?no_pagination=true&exclude_inactive=true&store=' + str(store2.id))
-        print("SELLER1 ORDERS:", len(res1.data))
-        self.assertEqual(len(res1.data), 1)
-
+        url = reverse('order-list') + '?no_pagination=true&exclude_inactive=true&store=' + str(store2.id)
+        self.assertEqual(client.get(url).data, [])
+        seller1.role = 'ACCOUNTANT'
+        seller1.save()
+        assigned = client.get(url)
+        self.assertEqual(assigned.status_code, 200)
+        self.assertEqual([row['id'] for row in assigned.data], [order28.pk])

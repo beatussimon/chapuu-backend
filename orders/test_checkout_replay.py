@@ -1,0 +1,68 @@
+from django.test import TestCase
+from django.urls import reverse
+from rest_framework.test import APIClient
+from catalog.models import Product
+from orders.models import CheckoutRequest, Order
+from orders.tests import submit_with_receipt
+from payments.models import Payment
+from stores.models import Store
+from users.models import User
+
+
+class CheckoutReplayTests(TestCase):
+    def setUp(self):
+        self.customer = User.objects.create_user(username='replay-buyer')
+        self.owner = User.objects.create_user(username='replay-seller', role='SELLER')
+        self.store = Store.objects.create(owner=self.owner, name='Test Kitchen')
+        self.item = Product.objects.create(name='Tea', store=self.store, price=100)
+        self.client = APIClient()
+        self.client.force_authenticate(self.customer)
+        self.client.credentials(HTTP_IDEMPOTENCY_KEY='10dac2f6-8a57-4ac8-9d89-ea0a926da910')
+
+    def submit(self, count):
+        return submit_with_receipt(self.client, reverse('order-list'), {
+            'store': self.store.pk, 'fulfillment_mode': 'TAKEAWAY',
+            'payment_message': 'TEST-PAYMENT-REFERENCE',
+            'items': [{'product': self.item.pk, 'quantity': count}],
+        })
+
+    def test_repeat_and_changed_cart(self):
+        initial = self.submit(1)
+        self.assertEqual(initial.status_code, 201, initial.data)
+        repeat = self.submit(1)
+        self.assertEqual(repeat.status_code, 200, repeat.data)
+        self.assertEqual(initial.data['id'], repeat.data['id'])
+        self.assertEqual(self.submit(2).status_code, 409)
+        self.assertEqual(Order.objects.count(), 1)
+        self.assertEqual(Payment.objects.count(), 1)
+        self.assertEqual(initial.data['payment_receipt'], f"/api/orders/{initial.data['id']}/proof/")
+
+    def test_failed_validation_does_not_reserve_key(self):
+        self.assertEqual(self.submit(0).status_code, 400)
+        self.assertFalse(CheckoutRequest.objects.exists())
+        self.assertEqual(self.submit(2).status_code, 201)
+
+    def test_key_is_scoped_to_customer(self):
+        self.assertEqual(self.submit(1).status_code, 201)
+        self.client.force_authenticate(User.objects.create_user(username='replay-second'))
+        self.assertEqual(self.submit(1).status_code, 201)
+        self.assertEqual(Order.objects.count(), 2)
+
+
+    def test_private_receipt(self):
+        import tempfile
+        from django.test import override_settings
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            result = self.submit(1)
+            order = Order.objects.get(pk=result.data['id'])
+            from django.core.files.base import ContentFile
+            order.payment_receipt.save('test.gif', ContentFile(b'GIF89a'))
+            url = result.data['payment_receipt']
+            for user in [self.customer, self.owner]:
+                self.client.force_authenticate(user)
+                from contextlib import closing
+                with closing(self.client.get(url)) as response:
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response['Cache-Control'], 'private, no-store')
+                    self.assertEqual(b''.join(response.streaming_content), b'GIF89a')
+            self.assertEqual(self.client.get(order.payment_receipt.url).status_code, 404)

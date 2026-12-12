@@ -8,9 +8,19 @@ class StoreReviewPagination(PageNumberPagination):
     page_size_query_param = 'page_size'
     max_page_size = 50
 
+class CustomerReviewAccess(permissions.BasePermission):
+    def has_permission(self, request, view):
+        return request.method in permissions.SAFE_METHODS or (
+            request.user.is_authenticated and request.user.role == 'CUSTOMER'
+        )
+
+    def has_object_permission(self, request, view, obj):
+        return request.method in permissions.SAFE_METHODS or obj.customer_id == request.user.pk
+
+
 class StoreReviewViewSet(viewsets.ModelViewSet):
     serializer_class = StoreReviewSerializer
-    permission_classes = [permissions.IsAuthenticatedOrReadOnly]
+    permission_classes = [CustomerReviewAccess]
     pagination_class = StoreReviewPagination
 
     def get_queryset(self):
@@ -21,12 +31,13 @@ class StoreReviewViewSet(viewsets.ModelViewSet):
         queryset = StoreReview.objects.all()
         if product_id is not None:
             queryset = queryset.filter(
-                Q(product__id=product_id) | Q(order__items__product__id=product_id)
+                Q(product_id=product_id) |
+                Q(product__isnull=True, order__items__product_id=product_id)
             ).distinct()
         elif store_id is not None:
             queryset = queryset.filter(store__id=store_id)
             
-        return queryset.order_by('-created_at')
+        return queryset.order_by('-created_at', '-pk')
 
     def perform_create(self, serializer):
         # Auto-assign customer

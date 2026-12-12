@@ -35,6 +35,16 @@ class StorePaymentMethodSerializer(serializers.ModelSerializer):
             'provider': {'required': False}
         }
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        template = instance.global_payment_method
+        if template:
+            data['provider'] = template.name
+            data['is_active'] = instance.is_active and template.is_active
+            if template.logo:
+                data['image_url'] = data['global_payment_method_detail']['logo_url']
+        return data
+
     def get_image_url(self, obj):
         if obj.image:
             request = self.context.get('request')
@@ -111,6 +121,8 @@ class StoreGalleryImageSerializer(serializers.ModelSerializer):
         return None
 
 class StoreSerializer(serializers.ModelSerializer):
+    accepts_reservations = serializers.BooleanField(read_only=True)
+    owner_username = serializers.CharField(source='owner.username', read_only=True)
     kitchen_settings = KitchenSettingsSerializer(read_only=True)
     payment_methods = StorePaymentMethodSerializer(many=True, read_only=True)
     gallery_images = StoreGalleryImageSerializer(many=True, read_only=True)
@@ -122,7 +134,8 @@ class StoreSerializer(serializers.ModelSerializer):
     class Meta:
         model = Store
         fields = [
-            'id', 'owner', 'name', 'store_type', 'location', 'latitude', 'longitude', 'directions', 'requires_table_for_dine_in', 'contact_phone', 
+            'id', 'owner', 'owner_username', 'name', 'store_type', 'location', 'latitude', 'longitude', 'directions',
+            'requires_table_for_dine_in', 'contact_phone', 'accepts_reservations',
             'contact_email', 'image', 'image_url', 'is_active', 'is_open', 'working_hours', 
             'base_delivery_fee', 'created_at', 'free_trial_start', 'free_trial_end', 'kitchen_settings', 'payment_methods',
             'gallery_images', 'distance_km', 'review_count', 'avg_rating'
@@ -184,6 +197,8 @@ class StoreSerializer(serializers.ModelSerializer):
         return attrs
 
 class TableSerializer(serializers.ModelSerializer):
+    capacity = serializers.IntegerField(min_value=1, max_value=500, default=2)
+
     class Meta:
         model = Table
         fields = ['id', 'store', 'number', 'capacity', 'is_active']

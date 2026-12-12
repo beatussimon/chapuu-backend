@@ -1,180 +1,220 @@
-from rest_framework import viewsets, permissions
+from math import isfinite
+
+from django.db.models import Avg, Count, Exists, F, FloatField, IntegerField, OuterRef, Q, Subquery, Sum, Value
+from django.db.models.functions import ASin, Cast, Coalesce, Cos, Least, Lower, NullIf, Radians, Sin, Sqrt
+from rest_framework import permissions, serializers, viewsets
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
-from django.db import models
-from django.db.models import Count, Sum, Avg
-from stores.models import Store
-from catalog.models import Product
-from orders.models import Order
+
+from catalog.models import Category, Product, RecipeIngredient
+from catalog.recommendations import score_stores
+from catalog.thumbnails import product_thumbnail_url
+from orders.models import Order, OrderItem
 from reviews.models import StoreReview
-from django.contrib.auth import get_user_model
+from stores.models import Store
 
-User = get_user_model()
 
-def serialize_food_item(prod, request, distance_km=None, times_ordered=None):
-    if times_ordered is None:
-        times_ordered = getattr(prod, 'times_ordered', 0) or 0
-    
-    prep_time = getattr(prod, 'estimated_prep_time_minutes', 0)
-    if not prep_time or prep_time == 0:
-        prep_time = 15
-    
-    avg_rating = getattr(prod, 'avg_rating', None)
-    review_count = getattr(prod, 'review_count', None)
-    if avg_rating is None:
-        agg = StoreReview.objects.filter(
-            models.Q(product=prod) | models.Q(order__items__product=prod)
-        ).aggregate(avg=Avg('rating'), count=Count('id'))
-        avg_rating = round(agg['avg'], 1) if agg['avg'] else 4.8
-        review_count = agg['count'] or 0
+class BillboardParameters(serializers.Serializer):
+    collection = serializers.ChoiceField(choices=['quick', 'popular', 'rated'], required=False)
+    lat = serializers.FloatField(min_value=-90, max_value=90, required=False)
+    lng = serializers.FloatField(min_value=-180, max_value=180, required=False)
+    radius = serializers.FloatField(max_value=20040, default=15)
+    is_open = serializers.BooleanField(required=False)
+    store_type = serializers.ChoiceField(choices=Store.StoreType.values, required=False)
+    max_price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0, required=False)
+    max_prep = serializers.IntegerField(min_value=0, max_value=2**31 - 1, required=False)
+    min_rating = serializers.FloatField(min_value=0, max_value=5, required=False)
+    category_name = serializers.CharField(max_length=100, required=False)
+    sort = serializers.ChoiceField(
+        choices=['relevance', 'distance', 'rating', 'name', 'popular'], default='relevance',
+    )
 
+    def validate(self, data):
+        if ('lat' in data) != ('lng' in data):
+            raise serializers.ValidationError('Latitude and longitude must be supplied together.')
+        for name in ('lat', 'lng', 'radius', 'min_rating'):
+            if name in data and not isfinite(data[name]):
+                raise serializers.ValidationError({name: 'Enter a finite number.'})
+        if data['radius'] <= 0:
+            raise serializers.ValidationError({'radius': 'Enter a radius greater than 0 km.'})
+        return data
+
+
+class BillboardPagination(PageNumberPagination):
+    page_size = 16
+    page_size_query_param = 'page_size'
+    max_page_size = 48
+
+
+def locate_queryset(queryset, filters, prefix=''):
+    if 'lat' not in filters:
+        return queryset.annotate(distance_km=Value(None, output_field=FloatField()))
+
+    latitude = F(f'{prefix}latitude')
+    longitude = F(f'{prefix}longitude')
+    lat, lng, radius = filters['lat'], filters['lng'], filters['radius']
+    lat_delta = Sin(Radians(Cast(latitude, FloatField()) - lat) / 2.0)
+    lng_delta = Sin(Radians(Cast(longitude, FloatField()) - lng) / 2.0)
+    haversine = lat_delta * lat_delta + Cos(Radians(Value(lat))) * Cos(Radians(Cast(latitude, FloatField()))) * lng_delta * lng_delta
+    latitude_margin = radius / 111.19
+    return queryset.filter(**{
+        f'{prefix}latitude__gte': lat - latitude_margin,
+        f'{prefix}latitude__lte': lat + latitude_margin,
+        f'{prefix}longitude__isnull': False,
+    }).annotate(
+        distance_km=12742.0 * ASin(Sqrt(Least(Value(1.0), haversine))),
+    ).filter(distance_km__lte=radius)
+
+
+def annotate_product_reviews(products):
+    # Match the reviews endpoint. An order review counts once per product,
+    # including orders with several variations of the same product.
+    orders = OrderItem.objects.filter(product_id=OuterRef(OuterRef('pk'))).values('order_id')
+    reviews = StoreReview.objects.filter(
+        Q(product_id=OuterRef('pk')) |
+        Q(product__isnull=True, order_id__in=Subquery(orders))
+    ).order_by().annotate(group=Value(1)).values('group').annotate(
+        mean=Avg('rating'), votes=Count('pk'),
+    )
+    return products.annotate(
+        avg_rating=Subquery(reviews.values('mean')),
+        review_count=Coalesce(Subquery(reviews.values('votes')), Value(0)),
+    )
+
+
+def billboard_products(filters):
+    unavailable_recipe = RecipeIngredient.objects.filter(product_id=OuterRef('pk')).filter(
+        Q(ingredient__stock__isnull=True) | Q(ingredient__stock__quantity__lt=F('quantity_required')),
+    )
+    products = Product.objects.select_related('store').filter(
+        is_active=True, store__is_active=True, store__billing_paused=False,
+    ).filter(
+        Q(requires_inventory=False) | Q(stock__quantity__gte=1),
+        Q(requires_kitchen=False) | ~Exists(unavailable_recipe),
+    ).annotate(
+        prep_minutes=Coalesce(
+            NullIf('estimated_prep_time_minutes', Value(0)),
+            'store__kitchen_settings__default_prep_time_minutes',
+            Value(15),
+            output_field=IntegerField(),
+        ),
+    )
+    for parameter, lookup in (
+        ('is_open', 'store__is_open'), ('store_type', 'store__store_type'),
+        ('max_price', 'price__lte'), ('max_prep', 'prep_minutes__lte'),
+    ):
+        if parameter in filters:
+            products = products.filter(**{lookup: filters[parameter]})
+    if 'category_name' in filters:
+        categories = Category.objects.filter(Q(store__isnull=True) | Q(store__is_active=True, store__billing_paused=False))
+        roots = categories.filter(name__iexact=filters['category_name'])
+        matching = categories.filter(Q(pk__in=roots) | Q(parent_id__in=roots))
+        products = products.filter(category_id__in=matching)
+
+    return locate_queryset(products, filters, 'store__')
+
+
+def collection_products(products, collection, filters):
+    products = annotate_product_reviews(products)
+    if collection == 'rated' or 'min_rating' in filters:
+        minimum = max(filters.get('min_rating', 0), 4.5 if collection == 'rated' else 0)
+        products = products.filter(avg_rating__gte=minimum)
+    if collection == 'quick':
+        products = products.filter(prep_minutes__lte=15)
+
+    sales = OrderItem.objects.filter(
+        product_id=OuterRef('pk'), order__state=Order.State.COMPLETED,
+    ).order_by().values('product_id').annotate(total=Sum('quantity'))
+    products = products.annotate(times_ordered=Coalesce(Subquery(sales.values('total')), Value(0)))
+    rating_order = (F('avg_rating').desc(nulls_last=True), '-review_count')
+    relevance_order = {
+        'quick': ('prep_minutes',),
+        'popular': ('-times_ordered',),
+        'rated': rating_order,
+    }[collection]
+    order = {
+        'relevance': relevance_order,
+        'distance': (F('distance_km').asc(nulls_last=True),) if 'lat' in filters else relevance_order,
+        'rating': rating_order,
+        'name': (Lower('name'),),
+        'popular': ('-times_ordered',),
+    }[filters['sort']]
+    return products.order_by(*order, 'pk')
+
+
+def serialize_food_item(product, request):
     return {
-        'id': prod.id,
-        'name': prod.name,
-        'store_id': prod.store.id,
-        'store_name': prod.store.name,
-        'price': str(prod.price),
-        'times_ordered': times_ordered,
-        'estimated_prep_time_minutes': prep_time,
-        'rating': avg_rating,
-        'review_count': review_count,
-        'distance_km': distance_km if distance_km is not None else getattr(prod, 'distance_km', None),
-        'image_url': request.build_absolute_uri(prod.image.url) if prod.image else None
+        'id': product.pk,
+        'name': product.name,
+        'store_id': product.store_id,
+        'store_name': product.store.name,
+        'price': str(product.price),
+        'times_ordered': product.times_ordered,
+        'estimated_prep_time_minutes': product.prep_minutes,
+        'rating': round(product.avg_rating, 1) if product.avg_rating is not None else None,
+        'review_count': product.review_count,
+        'distance_km': round(product.distance_km, 2) if product.distance_km is not None else None,
+        'thumbnail_url': product_thumbnail_url(product),
+        'image_url': request.build_absolute_uri(product.image.url) if product.image else None,
     }
 
+
+def billboard_top_stores(stores, filters, request):
+    stores = locate_queryset(stores, filters).annotate(
+        completed_orders=Count('orders', filter=Q(orders__state=Order.State.COMPLETED)),
+    )
+    if 'lat' in filters:
+        ranked = score_stores(
+            list(stores.order_by('pk')), filters['lat'], filters['lng'],
+            filters['radius'], request.user,
+        )[:6]
+    else:
+        ranked = stores.order_by('-completed_orders', 'pk')[:6]
+    return [
+        {
+            'id': store.pk,
+            'name': store.name,
+            'location': store.location,
+            'completed_orders': store.completed_orders,
+            'distance_km': round(store.distance_km, 2) if store.distance_km is not None else None,
+            'image_url': request.build_absolute_uri(store.image.url) if store.image else None,
+        }
+        for store in ranked
+    ]
+
+
 class BillboardStatsViewSet(viewsets.ViewSet):
-    """
-    Publicly accessible endpoint for the Landing Page to display dynamic analytics:
-    - quick_bites: low prep time dishes (<= 15 mins)
-    - popular_dishes: top ordered dishes
-    - highly_rated: highest customer ratings
-    - top_stores: top performing spots
-    """
     permission_classes = [permissions.AllowAny]
 
     def list(self, request):
-        lat = request.query_params.get('lat')
-        lng = request.query_params.get('lng')
+        parameters = BillboardParameters(data=request.query_params.dict())
+        parameters.is_valid(raise_exception=True)
+        filters = parameters.validated_data
+        products = billboard_products(filters)
+        if 'collection' in filters:
+            paginator = BillboardPagination()
+            collection = collection_products(products, filters['collection'], filters)
+            page = paginator.paginate_queryset(collection, request, view=self)
+            return paginator.get_paginated_response([serialize_food_item(product, request) for product in page])
 
-        total_stores = Store.objects.filter(is_active=True).count()
-        total_meals = Order.objects.filter(state=Order.State.COMPLETED, store__is_active=True).count()
-        
-        if lat and lng:
-            try:
-                lat_f = float(lat)
-                lng_f = float(lng)
-                
-                stores = list(Store.objects.filter(is_active=True).prefetch_related('payment_methods', 'kitchen_settings'))
-                from stores.geo_utils import annotate_distances
-                stores = annotate_distances(stores, lat_f, lng_f)
-                
-                from catalog.recommendations import score_stores, score_products
-                scored_stores = score_stores(stores, lat_f, lng_f, max_radius_km=15.0, user=request.user)
-                nearby_stores = [s for s in scored_stores if getattr(s, 'distance_km', 999.0) <= 15.0]
-                top_stores = nearby_stores[:6]
-                nearby_store_ids = [s.id for s in nearby_stores]
-                products_qs = Product.objects.select_related('store', 'stock') \
-                    .prefetch_related('recipe_ingredients__ingredient__stock') \
-                    .filter(
-                        is_active=True, 
-                        store__is_active=True, 
-                        store_id__in=nearby_store_ids
-                    ).filter(
-                        models.Q(requires_inventory=False) | models.Q(stock__quantity__gt=0)
-                    ).annotate(
-                        times_ordered=Sum('order_items__quantity', filter=models.Q(order_items__order__state=Order.State.COMPLETED))
-                    )
-
-                store_dist_map = {s.id: getattr(s, 'distance_km', None) for s in stores}
-                
-                # Popular dishes
-                popular_raw = list(products_qs.order_by('-times_ordered', 'id')[:8])
-                for p in popular_raw:
-                    p.distance_km = store_dist_map.get(p.store_id, None)
-                popular_dishes = [serialize_food_item(p, request) for p in popular_raw]
-                
-                # Quick bites (prep time <= 15 mins)
-                quick_raw = list(products_qs.filter(estimated_prep_time_minutes__gt=0, estimated_prep_time_minutes__lte=15).order_by('estimated_prep_time_minutes', 'id')[:8])
-                if not quick_raw:
-                    quick_raw = list(products_qs.order_by('estimated_prep_time_minutes', 'id')[:8])
-                for p in quick_raw:
-                    p.distance_km = store_dist_map.get(p.store_id, None)
-                quick_bites = [serialize_food_item(p, request) for p in quick_raw]
-                
-                # Highly rated
-                highly_raw = list(products_qs.order_by('-times_ordered', 'price')[:8])
-                for p in highly_raw:
-                    p.distance_km = store_dist_map.get(p.store_id, None)
-                highly_rated = [serialize_food_item(p, request) for p in highly_raw]
-
-                top_stores_data = []
-                for store in top_stores:
-                    completed_orders = Order.objects.filter(store=store, state=Order.State.COMPLETED).count()
-                    top_stores_data.append({
-                        'id': store.id,
-                        'name': store.name,
-                        'location': store.location,
-                        'completed_orders': completed_orders,
-                        'distance_km': getattr(store, 'distance_km', None),
-                        'image_url': request.build_absolute_uri(store.image.url) if store.image else None
-                    })
-
-                return Response({
-                    'metrics': {
-                        'total_stores': total_stores,
-                        'total_meals_served': total_meals,
-                    },
-                    'top_stores': top_stores_data,
-                    'trending_items': popular_dishes,
-                    'popular_dishes': popular_dishes,
-                    'quick_bites': quick_bites,
-                    'highly_rated': highly_rated
-                })
-            except (ValueError, TypeError):
-                pass
-
-        # Global stats fallback
-        top_stores = Store.objects.filter(is_active=True).annotate(
-            completed_orders=Count('orders', filter=models.Q(orders__state=Order.State.COMPLETED))
-        ).order_by('-completed_orders')[:6]
-        
-        top_stores_data = []
-        for store in top_stores:
-            top_stores_data.append({
-                'id': store.id,
-                'name': store.name,
-                'location': store.location,
-                'completed_orders': store.completed_orders,
-                'distance_km': None,
-                'image_url': request.build_absolute_uri(store.image.url) if store.image else None
-            })
-
-        products_base = Product.objects.select_related('store', 'stock').prefetch_related('recipe_ingredients__ingredient__stock').filter(
-            is_active=True,
-            store__is_active=True
-        ).annotate(
-            times_ordered=Sum('order_items__quantity', filter=models.Q(order_items__order__state=Order.State.COMPLETED))
-        )
-
-        popular_products = [p for p in products_base.order_by('-times_ordered', 'id') if p.check_stock_available(1)[0]][:8]
-        popular_dishes = [serialize_food_item(p, request) for p in popular_products]
-
-        quick_products = [p for p in products_base.filter(estimated_prep_time_minutes__gt=0, estimated_prep_time_minutes__lte=15).order_by('estimated_prep_time_minutes', 'id') if p.check_stock_available(1)[0]][:8]
-        if not quick_products:
-            quick_products = [p for p in products_base.order_by('estimated_prep_time_minutes', 'id') if p.check_stock_available(1)[0]][:8]
-        quick_bites = [serialize_food_item(p, request) for p in quick_products]
-
-        highly_rated = popular_dishes[:8]
-
-        response_data = {
-            'metrics': {
-                'total_stores': total_stores,
-                'total_meals_served': total_meals,
-            },
-            'top_stores': top_stores_data,
-            'trending_items': popular_dishes,
-            'popular_dishes': popular_dishes,
-            'quick_bites': quick_bites,
-            'highly_rated': highly_rated
+        preview = {
+            key: [
+                serialize_food_item(product, request)
+                for product in collection_products(products, collection, filters)[:8]
+            ]
+            for key, collection in (
+                ('quick_bites', 'quick'), ('popular_dishes', 'popular'), ('highly_rated', 'rated'),
+            )
         }
-
-        return Response(response_data)
+        active_stores = Store.objects.filter(is_active=True, billing_paused=False)
+        return Response({
+            'metrics': {
+                'total_stores': active_stores.count(),
+                'total_meals_served': Order.objects.filter(
+                    state=Order.State.COMPLETED, store__is_active=True, store__billing_paused=False,
+                ).count(),
+            },
+            'top_stores': billboard_top_stores(active_stores, filters, request),
+            'trending_items': preview['popular_dishes'],
+            **preview,
+        })

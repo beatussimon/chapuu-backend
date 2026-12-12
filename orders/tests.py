@@ -8,6 +8,23 @@ from stores.models import Store
 from catalog.models import Product
 from orders.models import Order
 
+def submit_with_receipt(client, url, payload):
+    import json
+    from base64 import b64decode
+    from django.core.files.uploadedfile import SimpleUploadedFile
+    from django.test import override_settings
+
+    with override_settings(STORAGES={
+        'default': {'BACKEND': 'django.core.files.storage.InMemoryStorage'},
+        'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+    }):
+        return client.post(url, {
+            'order_payload': json.dumps(payload, default=str),
+            'payment_receipt': SimpleUploadedFile('receipt.gif',
+                b64decode('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='), content_type='image/gif'),
+        }, format='multipart')
+
+
 class POSFlowTest(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -169,12 +186,8 @@ class ReservationLinkageTest(TestCase):
             status=Reservation.Status.PENDING
         )
 
-    def test_reservation_pre_order_links_payment_and_confirms(self):
-        """
-        Verify that placing a reservation pre-order:
-        1. Links the payment's reservation FK.
-        2. Transitioning order state to PAID via Seller/Accountant auto-confirms the reservation.
-        """
+    def test_preorder_requires_separate_verified_table_deposit(self):
+        from django.utils import timezone
         from reservations.models import Reservation
         from payments.models import Payment
 
@@ -189,7 +202,13 @@ class ReservationLinkageTest(TestCase):
             ]
         }
         
-        response = self.client.post(url, payload, format='json')
+        response = submit_with_receipt(self.client, url, payload)
+        self.assertEqual(response.status_code, 400)
+        self.reservation.status = Reservation.Status.CONFIRMED
+        self.reservation.verified_at = timezone.now()
+        self.reservation.deposit_amount = 5
+        self.reservation.save()
+        response = submit_with_receipt(self.client, url, payload)
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         order_id = response.data['id']
         
@@ -530,6 +549,7 @@ class KitchenSkipAndMixedOrdersTest(TestCase):
         )
         self.assertEqual(res.status_code, 200)
         
+        self.assertEqual(res.data['order_state'], Order.State.READY)
         # Refresh and verify order is now READY because all items are finished
         updated_order.refresh_from_db()
         self.assertEqual(updated_order.state, Order.State.READY)
@@ -581,7 +601,7 @@ class DeliveryFeeNegotiationTest(TestCase):
                 {'product': self.product.id, 'quantity': 2, 'unit_price': 50.0} # Subtotal 100.0
             ]
         }
-        res = self.client.post(url, payload, format='json')
+        res = submit_with_receipt(self.client, url, payload)
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
         order_id = res.data['id']
         
@@ -690,4 +710,39 @@ class ReverseGeocodeProxyTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
 
+class ReceiptAndHistoryTests(TestCase):
+    def setUp(self):
+        self.seller = User.objects.create_user(username='counter', role='SELLER')
+        self.customer = User.objects.create_user(username='guest', role='CUSTOMER')
+        self.store = Store.objects.create(name='Cafe', owner=self.seller)
+        self.api = APIClient()
 
+    def test_only_customer_sees_live_handoff_code(self):
+        order = Order.objects.create(store=self.store, customer=self.customer, state='READY', delivery_code='123456')
+        path = f'/api/orders/{order.pk}/'
+        self.api.force_authenticate(self.seller)
+        self.assertNotIn('delivery_code', self.api.get(path).data)
+        self.api.force_authenticate(self.customer)
+        self.assertEqual(self.api.get(path).data['delivery_code'], '123456')
+        order.state = 'COMPLETED'
+        order.save()
+        self.assertNotIn('delivery_code', self.api.get(path).data)
+
+    def test_counter_history_filters_by_store_and_local_date(self):
+        from datetime import datetime, timezone
+        other = Store.objects.create(name='Other', owner=self.seller)
+        sale = Order.objects.create(store=self.store, is_instant_payment=True, state='COMPLETED',
+                                    payment_message='POS Terminal: Alice')
+        Order.objects.filter(pk=sale.pk).update(created_at=datetime(2026, 1, 2, 22, 5, tzinfo=timezone.utc))
+        Order.objects.create(store=other, is_instant_payment=True)
+        Order.objects.create(store=self.store, customer=self.customer)
+        params = {'store': self.store.pk, 'pos_sales': 'true'}
+        self.api.force_authenticate(self.seller)
+        self.assertEqual(self.api.get('/api/orders/', params).data['count'], 1)
+        params.update(search='Alice', date_from='2026-01-03', date_to='2026-01-03',
+                      timezone='Africa/Nairobi', state='COMPLETED')
+        self.assertEqual(self.api.get('/api/orders/', params).data['results'][0]['id'], sale.pk)
+        params['timezone'] = 'UTC'
+        self.assertEqual(self.api.get('/api/orders/', params).data['count'], 0)
+        self.api.force_authenticate(self.customer)
+        self.assertEqual(self.api.get('/api/orders/', params).status_code, 403)

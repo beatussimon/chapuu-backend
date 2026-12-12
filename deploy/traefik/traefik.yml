@@ -6,6 +6,9 @@ log:
 
 accessLog:
   bufferingSize: 100
+  fields:
+    names:
+      RequestPath: drop
 
 entryPoints:
   web:
@@ -25,7 +28,6 @@ entryPoints:
 certificatesResolvers:
   letsencrypt:
     acme:
-      email: beatussimon47@gmail.com
       storage: /letsencrypt/acme.json
       httpChallenge:
         entryPoint: web

@@ -80,9 +80,13 @@ class CommissionPaymentViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        if user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser:
-            return CommissionPayment.objects.all()
-        return CommissionPayment.objects.filter(invoice__store__owner=user)
+        queryset = CommissionPayment.objects.select_related('invoice__store', 'submitted_by')
+        if user.role not in ['ADMIN', 'SUPERUSER'] and not user.is_superuser:
+            queryset = queryset.filter(invoice__store__owner=user)
+        payment_status = self.request.query_params.get('status')
+        if self.action == 'list' and payment_status:
+            queryset = queryset.filter(status=payment_status)
+        return queryset.order_by('-submitted_at', '-pk')
 
     def perform_create(self, serializer):
         invoice = serializer.validated_data['invoice']
@@ -126,14 +130,32 @@ class CommissionPaymentViewSet(viewsets.ModelViewSet):
 
 class PlatformPaymentMethodViewSet(viewsets.ModelViewSet):
     serializer_class = PlatformPaymentMethodSerializer
-    queryset = PlatformPaymentMethod.objects.filter(is_active=True)
+    queryset = PlatformPaymentMethod.objects.select_related('global_payment_method').order_by('global_payment_method__name','pk')
     pagination_class = None
 
     def get_permissions(self):
-        from users.permissions import IsSuperUser
-        if self.action in ['list', 'retrieve']:
+        if self.action in ('list', 'retrieve'):
             return [permissions.IsAuthenticated()]
-        return [IsSuperUser()]
+        return [IsPlatformAdmin()]
+
+    def get_queryset(self):
+        methods = super().get_queryset()
+        if IsPlatformAdmin().has_permission(self.request, self):
+            return methods
+        return methods.filter(is_active=True, global_payment_method__is_active=True,
+                              global_payment_method__requires_account_details=True)
+
+    def perform_create(self, serializer):
+        from .live import payment_numbers_changed
+        serializer.save()
+        payment_numbers_changed()
+
+    perform_update = perform_create
+
+    def perform_destroy(self, instance):
+        from .live import payment_numbers_changed
+        instance.delete()
+        payment_numbers_changed()
 
 
 class PlatformBillingPagination(PageNumberPagination):
@@ -181,6 +203,7 @@ class PlatformBillingOverviewViewSet(viewsets.ViewSet):
                 'store_name': store.name,
                 'owner_username': store.owner.username,
                 'is_active': store.is_active,
+                'billing_paused': store.billing_paused,
                 'store_type': store.store_type,
                 'total_sales': float(total_sales),
                 'order_count': order_count,
@@ -193,7 +216,15 @@ class PlatformBillingOverviewViewSet(viewsets.ViewSet):
             })
 
         if page is not None:
-            return paginator.get_paginated_response(data)
+            totals = MonthlyInvoice.objects.aggregate(
+                amount_owed=Sum('total_commission', filter=Q(status__in=[
+                    MonthlyInvoice.Status.UNPAID, MonthlyInvoice.Status.OVERDUE
+                ])),
+                total_paid=Sum('total_commission', filter=Q(status=MonthlyInvoice.Status.PAID)),
+            )
+            response = paginator.get_paginated_response(data)
+            response.data['totals'] = {key: float(value or 0) for key, value in totals.items()}
+            return response
         return Response(data)
 
     @action(detail=False, methods=['get'])

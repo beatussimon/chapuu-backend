@@ -14,26 +14,48 @@ class ReservationOrderSerializer(serializers.Serializer):
                 "product_id": item.product.id,
                 "product_name": item.product.name,
                 "quantity": item.quantity,
-                "unit_price": float(item.unit_price)
+                "unit_price": float(item.unit_price),
+                "option_summary": item.option_summary,
             }
             for item in obj.items.all()
         ]
 
 class ReservationSerializer(serializers.ModelSerializer):
+    store_name = serializers.CharField(source='store.name', read_only=True)
     customer_name = serializers.CharField(source='customer.username', read_only=True)
     table_number = serializers.CharField(source='table.number', read_only=True)
     session_id = serializers.SerializerMethodField()
     session_started_at = serializers.SerializerMethodField()
     can_modify = serializers.SerializerMethodField()
     linked_order = serializers.SerializerMethodField()
+    receipt_order = serializers.IntegerField(source='settlement.order_id', read_only=True, default=None)
+    hold_until = serializers.SerializerMethodField()
+    payment_numbers = serializers.SerializerMethodField()
+
+    def get_payment_numbers(self, obj):
+        if obj.status != 'PENDING' or obj.reference:
+            return []
+        from stores.models import StorePaymentMethod
+        cache = self.context.setdefault('booking_numbers', {})
+        if obj.store_id not in cache:
+            cache[obj.store_id] = StorePaymentMethod.payment_numbers(obj.store_id)
+        return cache[obj.store_id]
+
+
+    def get_hold_until(self, obj):
+        from datetime import timedelta
+        if obj.status == 'PENDING' and not obj.reference:
+            return min(obj.created_at + timedelta(minutes=15), obj.reservation_time)
+
     
     class Meta:
         model = Reservation
         fields = [
-            'id', 'store', 'customer', 'customer_name', 'table', 'table_number', 
+            'id', 'store', 'store_name', 'customer', 'customer_name', 'table', 'table_number',
             'reservation_time', 'duration_minutes', 'guest_count', 
             'status', 'deposit_amount', 'created_at', 'session_id', 'session_started_at', 'can_modify',
-            'linked_order'
+            'receipt_order', 'linked_order', 'payment_numbers', 'reference', 'verified_at', 'outcome',
+            'outcome_note', 'resolved_at', 'bill_total', 'hold_until'
         ]
         read_only_fields = ['customer', 'status', 'deposit_amount', 'created_at']
 
@@ -50,7 +72,7 @@ class ReservationSerializer(serializers.ModelSerializer):
         now = timezone.now()
         threshold = obj.reservation_time - datetime.timedelta(hours=2)
         
-        if now > threshold:
+        if now > threshold and (obj.status != 'PENDING' or obj.reference):
             return False
             
         # Also cannot modify if status is not PENDING or CONFIRMED

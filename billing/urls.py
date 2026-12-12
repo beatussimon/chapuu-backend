@@ -1,9 +1,9 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from billing.views import (
-    CommissionLedgerEntryViewSet, MonthlyInvoiceViewSet, 
-    CommissionPaymentViewSet, PlatformPaymentMethodViewSet,
-    PlatformBillingOverviewViewSet
+from billing.views import CommissionLedgerEntryViewSet, PlatformPaymentMethodViewSet
+from billing.weekly import (
+    Statements as MonthlyInvoiceViewSet, Payments as CommissionPaymentViewSet,
+    Overview as PlatformBillingOverviewViewSet,
 )
 
 router = DefaultRouter()

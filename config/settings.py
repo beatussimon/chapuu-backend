@@ -6,10 +6,16 @@ from datetime import timedelta
 from celery.schedules import crontab
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(dotenv_path=BASE_DIR / '.env', override=True)
+load_dotenv(dotenv_path=BASE_DIR / '.env', override=False)
 
-SECRET_KEY = os.environ.get('SECRET_KEY', 'default-unsafe-dev-key')
+from django.core.management.utils import get_random_secret_key
+from django.core.exceptions import ImproperlyConfigured
+SECRET_KEY = os.environ.get('SECRET_KEY')
 DEBUG = os.environ.get('DEBUG', 'True').lower() in ('true', '1', 't')
+if not SECRET_KEY:
+    if not DEBUG:
+        raise ImproperlyConfigured('Production requires SECRET_KEY')
+    SECRET_KEY = get_random_secret_key()
 ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', 'localhost,127.0.0.1,0.0.0.0').split(',')
 
 INSTALLED_APPS = [
@@ -71,10 +77,15 @@ ASGI_APPLICATION = "config.asgi.application"
 DATABASES = {
     'default': dj_database_url.config(
         default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
-        conn_max_age=60,
+        conn_max_age=0,
         conn_health_checks=True,
     )
 }
+
+import sys
+IS_TESTING = 'test' in sys.argv or 'pytest' in sys.modules
+if DEBUG and not IS_TESTING and DATABASES['default']['ENGINE'] == 'django.db.backends.sqlite3':
+    MIDDLEWARE.append('billing.schedule.LocalBillingCatchup')
 
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
@@ -122,7 +133,13 @@ SIMPLE_JWT = {
     'AUTH_HEADER_TYPES': ('Bearer',),
 }
 
+from corsheaders.defaults import default_headers
+CORS_ALLOW_HEADERS = (*default_headers, 'idempotency-key')
 CORS_ALLOW_CREDENTIALS = True
+# Spool larger requests to disk instead of retaining hundreds of images in RAM.
+FILE_UPLOAD_MAX_MEMORY_SIZE = 128 * 1024
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CORS_ALLOWED_ORIGINS = [
     origin.strip()
     for origin in os.environ.get('CORS_ALLOWED_ORIGINS', 'http://localhost:5173').split(',')
@@ -167,8 +184,14 @@ SECURE_CROSS_ORIGIN_OPENER_POLICY = 'same-origin' if not DEBUG else None
 REDIS_HOST = "127.0.0.1" if DEBUG else "redis"
 
 # Check if we should use Redis or In-Memory fallbacks for dev/test
-import sys
-IS_TESTING = 'test' in sys.argv
+if DEBUG and not IS_TESTING:
+    # Optional local Redis connectivity for a separate worker and ASGI server.
+    from dotenv import dotenv_values
+    local_redis = dotenv_values(BASE_DIR / '.env.local')
+    for key in ('REDIS_URL', 'REDIS_CACHE_URL', 'CELERY_BROKER_URL'):
+        if local_redis.get(key):
+            os.environ.setdefault(key, local_redis[key])
+
 USE_REDIS = (os.environ.get("REDIS_URL") or os.environ.get("REDIS_CACHE_URL") or not DEBUG) and not IS_TESTING
 
 if USE_REDIS:
@@ -223,36 +246,38 @@ LOGGING = {
             'class': 'logging.StreamHandler',
             'formatter': 'verbose',
         },
-        'file': {
-            'level': 'INFO',
-            'class': 'logging.FileHandler',
-            'filename': os.path.join(BASE_DIR, 'backend.log'),
-            'formatter': 'verbose',
-        },
     },
     'root': {
-        'handlers': ['console', 'file'],
+        'handlers': ['console'],
         'level': 'INFO',
     },
     'loggers': {
         'django': {
-            'handlers': ['console', 'file'],
+            'handlers': ['console'],
             'level': os.environ.get('DJANGO_LOG_LEVEL', 'INFO'),
             'propagate': False,
         },
         'orders': {
-            'handlers': ['console', 'file'],
+            'handlers': ['console'],
             'level': 'INFO',
             'propagate': False,
         },
         'payments': {
-            'handlers': ['console', 'file'],
+            'handlers': ['console'],
             'level': 'INFO',
             'propagate': False,
         },
     },
 }
 
+if not DEBUG:
+    SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = SECURE_CONTENT_TYPE_NOSNIFF = True
+    SECURE_HSTS_SECONDS = max(3600, SECURE_HSTS_SECONDS)
+    SECURE_SSL_REDIRECT = True
+    SECURE_REDIRECT_EXEMPT = [r'^api/health/$']
+    ALLOWED_HOSTS = list(dict.fromkeys([*ALLOWED_HOSTS, 'localhost']))
+    CORS_ALLOWED_ORIGINS = [url for url in CORS_ALLOWED_ORIGINS if url.startswith('https://')]
+    CSRF_TRUSTED_ORIGINS = [url for url in CSRF_TRUSTED_ORIGINS if url.startswith('https://')]
 if DEBUG:
     CORS_ALLOW_ALL_ORIGINS = True
     X_FRAME_OPTIONS = 'SAMEORIGIN'
@@ -260,13 +285,17 @@ else:
     X_FRAME_OPTIONS = 'DENY'
 
 CELERY_BEAT_SCHEDULE = {
+    'sync-seller-billing': {
+        'task': 'billing.tasks.sync_seller_billing',
+        'schedule': crontab(minute=0),
+    },
     'expire-unpaid-orders': {
         'task': 'orders.tasks.expire_unpaid_orders',
         'schedule': crontab(minute='*/5'),
     },
     'expire-no-show-reservations': {
         'task': 'orders.tasks.expire_no_show_reservations',
-        'schedule': crontab(minute='*/10'),
+        'schedule': crontab(minute='*'),
     },
     'trigger-scheduled-orders': {
         'task': 'billing.tasks.trigger_scheduled_orders',

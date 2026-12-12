@@ -157,7 +157,7 @@ class OrderStateMachine:
             )
 
         # Emit WebSocket event after successful DB transaction
-        cls.emit_update(locked_order)
+        transaction.on_commit(lambda: cls.emit_update(locked_order))
         return locked_order
 
     @classmethod
@@ -173,31 +173,17 @@ class OrderStateMachine:
                 'store_id': order.store_id
             }
 
-            # Broadcast to store-specific group
-            async_to_sync(channel_layer.group_send)(
-                f'store_{order.store_id}_orders',
-                {
-                    'type': 'order_update',
-                    'message': payload
-                }
-            )
-            
-            # Broadcast to global group
-            async_to_sync(channel_layer.group_send)(
-                'global_orders',
-                {
-                    'type': 'order_update',
-                    'message': payload
-                }
-            )
-            # Broadcast to per-order group
-            async_to_sync(channel_layer.group_send)(
-                f'order_{order.id}',
-                {
-                    'type': 'order_update',
-                    'message': payload
-                }
-            )
+            # One sync/async crossing per transition. Use independent group sends.
+            import asyncio
+            async def broadcast():
+                event = {'type': 'order_update', 'message': payload}
+                sends = [channel_layer.group_send(group, event) for group in (
+                    f'store_{order.store_id}_orders', 'global_orders', f'order_{order.id}'
+                )]
+                if order.customer_id:
+                    sends.append(channel_layer.group_send(f'inbox_{order.customer_id}', {'type': 'order_update'}))
+                await asyncio.gather(*sends)
+            async_to_sync(broadcast)()
         except Exception as e:
             # Real-time failures should never crash the main transaction
             import logging
@@ -206,40 +192,16 @@ class OrderStateMachine:
 
         # Send push notification for significant state changes to the customer
         if order.customer_id and order.state in [Order.State.PREPARING, Order.State.READY, Order.State.OUT_FOR_DELIVERY]:
-            try:
-                from users.models import PushDevice
-                import requests
-                
-                devices = PushDevice.objects.filter(user_id=order.customer_id)
-                if devices.exists():
-                    messages = []
-                    
-                    title = f"Order Update: {order.store.name}"
-                    body = f"Your order is now {order.get_state_display()}."
-                    
-                    for device in devices:
-                        messages.append({
-                            'to': device.push_token,
-                            'sound': 'default',
-                            'title': title,
-                            'body': body,
-                            'data': {'orderId': order.id, 'state': order.state},
-                        })
-                    
-                    response = requests.post(
-                        'https://exp.host/--/api/v2/push/send',
-                        headers={
-                            'Accept': 'application/json',
-                            'Accept-encoding': 'gzip, deflate',
-                            'Content-Type': 'application/json',
-                        },
-                        json=messages,
-                        timeout=5
-                    )
-            except Exception as e:
-                import logging
-                logger = logging.getLogger(__name__)
-                logger.error(f"Failed to send push notification for Order #{order.id}: {str(e)}")
+            from django.conf import settings
+            from orders.tasks import send_order_push
+            if settings.USE_REDIS:
+                try:
+                    send_order_push.apply_async(args=[order.pk, order.state], expires=180, retry=False)
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).exception('Could not queue order update %s', order.pk)
+            elif not settings.IS_TESTING:
+                send_order_push(order.pk, order.state)
 
     @classmethod
     def emit_bulk_update(cls, order_ids: list, new_state: str, store_id: int):
@@ -254,6 +216,15 @@ class OrderStateMachine:
                 'store_id': store_id,
                 'is_bulk': True
             }
+
+            send = async_to_sync(channel_layer.group_send)
+            customers = set()
+            for pk, customer in Order.objects.filter(pk__in=order_ids).values_list('pk', 'customer_id'):
+                send(f'order_{pk}', {'type': 'order_update', 'message': {'order_id': pk, 'state': new_state}})
+                if customer:
+                    customers.add(customer)
+            for customer in customers:
+                send(f'inbox_{customer}', {'type': 'order_update'})
 
             # Broadcast to store-specific group
             async_to_sync(channel_layer.group_send)(

@@ -1,7 +1,7 @@
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from django.db.models import Q
+from django.db.models import Avg, Count, F, Q
 from stores.models import Store, KitchenSettings, Advertisement, CurrencyConfig, Table, Notice, StorePaymentMethod, SystemSupportConfig, StoreGalleryImage, GlobalPaymentMethod, SellerApplication, ApplicationDocument
 from stores.serializers import StoreSerializer, KitchenSettingsSerializer, AdvertisementSerializer, CurrencyConfigSerializer, TableSerializer, NoticeSerializer, StorePaymentMethodSerializer, SystemSupportConfigSerializer, StoreGalleryImageSerializer, GlobalPaymentMethodSerializer, SellerApplicationSerializer, SellerApplicationListSerializer, ApplicantLookupSerializer, CustomerApplicationStatusSerializer, ApplicationDocumentSerializer
 from users.permissions import IsChapuuStaffOrAdmin
@@ -33,6 +33,20 @@ class GlobalPaymentMethodViewSet(viewsets.ModelViewSet):
     serializer_class = GlobalPaymentMethodSerializer
     permission_classes = [IsSuperUserOrReadOnly]
     pagination_class = None
+
+    def perform_update(self, serializer):
+        from billing.live import payment_numbers_changed
+        serializer.save()
+        payment_numbers_changed()
+
+    def perform_destroy(self, instance):
+        from django.db.models.deletion import ProtectedError
+        from rest_framework.exceptions import ValidationError
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise ValidationError('This template is in use. Disable it or move its accounts first.')
+
 
 class IsSellerOrAdminForWriteStore(permissions.BasePermission):
     def has_permission(self, request, view):
@@ -72,7 +86,7 @@ class StorePaymentMethodViewSet(viewsets.ModelViewSet):
         if not is_admin_or_su and payment_method.store.owner != self.request.user:
             from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied("You can only modify payment methods for your own store.")
-        serializer.save()
+        serializer.save(store=payment_method.store)
 
     def perform_destroy(self, instance):
         is_admin_or_su = self.request.user.role in ['ADMIN', 'SUPERUSER'] or self.request.user.is_superuser
@@ -122,53 +136,101 @@ class NoticeViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     pagination_class = StandardPagination
 
+    def get_permissions(self):
+        if self.action in ('create', 'update', 'partial_update'):
+            from users.permissions import IsPlatformAdmin
+            return [IsPlatformAdmin()]
+        return super().get_permissions()
+
     def get_queryset(self):
         user = self.request.user
-        from django.db.models import Q
-        
-        if user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser:
-            return Notice.objects.all()
-            
-        # 1. Truly Global: No store, no specific target
-        global_notices = Q(store__isnull=True, target_user__isnull=True)
-        # 2. Specifically Targeted: Explicitly for this user
-        targeted_notices = Q(target_user=user)
-        
+        # The inbox and read state are personal, including for notice authors.
+        if self.action in ('update', 'partial_update') and (
+                user.role in ('ADMIN', 'SUPERUSER') or user.is_superuser):
+            return Notice.objects.filter(created_by=user)
+
+        audience = Q(store__isnull=True, target_user__isnull=True)
+        personal = Q(target_user=user)
         if user.role == 'SELLER':
-            # 3. Store Broadcast: For all staff in the owner's store
-            store_notices = Q(store__owner=user, target_user__isnull=True)
-            return Notice.objects.filter(global_notices | targeted_notices | store_notices).exclude(cleared_by=user)
-            
-        elif user.role in ['CHEF', 'ACCOUNTANT', 'DELIVERY']:
-            store = user.employed_store
-            if store:
-                store_notices = Q(store=store, target_user__isnull=True)
-                return Notice.objects.filter(global_notices | targeted_notices | store_notices).exclude(cleared_by=user)
-            else:
-                return Notice.objects.filter(global_notices | targeted_notices).exclude(cleared_by=user)
-        
-        # Customers/Other only see global or specific targets
-        return Notice.objects.filter(global_notices | targeted_notices).exclude(cleared_by=user)
+            branch = Q(store__owner=user, store__is_active=True, store__billing_paused=False)
+        elif user.role in ('CHEF', 'ACCOUNTANT', 'DELIVERY') and user.employed_store_id:
+            branch = Q(store_id=user.employed_store_id, store__is_active=True, store__billing_paused=False)
+        else:
+            branch = Q(pk__in=[])
+        audience |= branch & Q(target_user__isnull=True)
+        # Customers can receive a booking notice from any restaurant.
+        if user.role != 'CUSTOMER':
+            personal &= Q(store__isnull=True) | branch
+        return Notice.objects.filter(audience | personal).exclude(cleared_by=user)
+
+    @staticmethod
+    def signal_change(user_id=None):
+        from channels.layers import get_channel_layer
+        from asgiref.sync import async_to_sync
+
+        def publish():
+            layer = get_channel_layer()
+            if layer:
+                group = f'inbox_{user_id}' if user_id else 'notice_changes'
+                async_to_sync(layer.group_send)(group, {'type': 'notice_update'})
+
+        transaction.on_commit(publish, robust=True)
+
+    @action(detail=False, methods=['get'])
+    def inbox(self, request):
+        from orders.models import Order, OrderEventLog
+        from orders.staff import STAFF_STATES, staff_queue
+        from django.db.models import F
+        user = request.user
+        notices = self.get_queryset().exclude(read_by=user)
+        if user.role == 'SELLER':
+            scope = Q(order__store__owner=user, new_state=F('order__state')) & ~Q(
+                order__state__in=['COMPLETED', 'CANCELLED', 'EXPIRED', 'REFUNDED']
+            )
+        elif user.role in STAFF_STATES:
+            scope = Q(order__in=staff_queue(user), new_state=F('order__state'))
+        elif user.role == 'CUSTOMER':
+            scope = Q(order__customer=user)
+        else:
+            scope = Q(pk__in=[])
+        from django.db.models import BooleanField, Case, Value, When
+        events = OrderEventLog.objects.filter(scope).annotate(
+            own_action=Case(When(performed_by=user, then=Value(True)), default=Value(False), output_field=BooleanField())
+        )
+        return Response({
+            'has_live_order': user.role == 'CUSTOMER' and user.orders.exclude(state__in=[
+                Order.State.COMPLETED, Order.State.CANCELLED, Order.State.EXPIRED, Order.State.REFUNDED,
+            ]).exists(),
+            'notices': notices.values('id', 'title', 'message', 'created_at')[:50],
+            'events': events.order_by('-id').values(
+                'id', 'order_id', 'new_state', 'created_at', 'order__store__name', 'order__fulfillment_mode', 'own_action',
+            )[:30],
+        })
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
+        self.signal_change()
 
     def destroy(self, request, *args, **kwargs):
         notice = self.get_object()
         user = request.user
         
-        # Admins have the power to actually permanently delete notices
-        if user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser:
-            return super().destroy(request, *args, **kwargs)
+        # Only an administrator removing their own publication deletes it for everyone.
+        if notice.created_by_id == user.pk and (user.role in ('ADMIN', 'SUPERUSER') or user.is_superuser):
+            result = super().destroy(request, *args, **kwargs)
+            self.signal_change()
+            return result
             
         # For everyone else, "Deleting" simply adds them to `cleared_by`
         notice.cleared_by.add(user)
+        self.signal_change()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated])
     def mark_as_read(self, request, pk=None):
         notice = self.get_object()
         notice.read_by.add(request.user)
+        self.signal_change(request.user.pk)
         return Response({"status": "Notice marked as read"})
 
 class CurrencyConfigViewSet(viewsets.ReadOnlyModelViewSet):
@@ -177,6 +239,11 @@ class CurrencyConfigViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = CurrencyConfigSerializer
     permission_classes = [permissions.AllowAny]
     pagination_class = None
+
+    @action(detail=False, methods=['get'])
+    def regional(self, request):
+        from .regional_rates import regional_rates
+        return Response(regional_rates())
 
 class TableViewSet(viewsets.ModelViewSet):
     """CRUD for tables. Read-only for customers, full CRUD for sellers/admins."""
@@ -191,11 +258,75 @@ class TableViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(store_id=store_id)
         return queryset
 
+    def _manage(self, store):
+        from .tv import managed
+        from rest_framework.exceptions import PermissionDenied
+        if not store or not managed(self.request.user).filter(pk=store.pk).exists():
+            raise PermissionDenied()
+
+    def perform_create(self, serializer):
+        store = serializer.validated_data.get('store')
+        self._manage(store)
+        from rest_framework.exceptions import ValidationError
+        if store.tables.filter(number__iexact=serializer.validated_data['number'], is_active=True).exists():
+            raise ValidationError('Choose a different table number.')
+        serializer.save()
+
+    def _editable(self, table):
+        from rest_framework.exceptions import ValidationError
+        self._manage(table.store)
+        if table.reservations.filter(status__in=['PENDING','CONFIRMED','ACTIVE']).exists():
+            raise ValidationError('Finish or move existing bookings first.')
+
+    def perform_update(self, serializer):
+        self._editable(serializer.instance)
+        serializer.save(store=serializer.instance.store)
+
+    def perform_destroy(self, instance):
+        self._editable(instance)
+        instance.delete()
+
+
 class AdvertisementViewSet(viewsets.ModelViewSet):
     queryset = Advertisement.objects.filter(is_active=True)
     serializer_class = AdvertisementSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     pagination_class = None
+
+    def _authorize(self, store):
+        from .tv import managed
+        from rest_framework.exceptions import PermissionDenied
+        user = self.request.user
+        if user.is_superuser or user.role in ('ADMIN', 'SUPERUSER'):
+            return
+        if not store or not managed(user).filter(pk=store.pk).exists():
+            raise PermissionDenied('Only managers can change this display.')
+
+    def _save_ad(self, serializer):
+        from .tv import notify
+        from rest_framework.exceptions import ValidationError
+        original = serializer.instance
+        if original:
+            self._authorize(original.store)
+        store = serializer.validated_data.get('store', original.store if original else None)
+        self._authorize(store)
+        media = serializer.validated_data.get('media')
+        if media and (media.size > 50 * 1024 * 1024 or not media.name.lower().endswith(('.jpg','.jpeg','.png','.webp','.mp4','.webm'))):
+            raise ValidationError({'media': 'Use a JPG, PNG, WebP, MP4 or WebM up to 50 MB.'})
+        ad = serializer.save()
+        if ad.store_id:
+            notify(ad.store_id)
+
+    perform_create = _save_ad
+    perform_update = _save_ad
+
+    def perform_destroy(self, instance):
+        from .tv import notify
+        self._authorize(instance.store)
+        pk = instance.store_id
+        instance.delete()
+        if pk:
+            notify(pk)
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -213,31 +344,32 @@ class AdvertisementViewSet(viewsets.ModelViewSet):
 from django.core.cache import cache
 
 class StoreViewSet(viewsets.ModelViewSet):
-    queryset = Store.objects.all().prefetch_related('payment_methods', 'kitchen_settings')
+    queryset = Store.objects.select_related('owner').prefetch_related(
+        'payment_methods', 'kitchen_settings', 'gallery_images'
+    )
     serializer_class = StoreSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     pagination_class = LargePagination
 
     def get_queryset(self):
+        from django.db.models import Exists, OuterRef
+        from reservations.models import BookingPolicy
+        queryset = super().get_queryset().annotate(
+            accepts_reservations=Exists(BookingPolicy.objects.filter(store_id=OuterRef('pk'),enabled=True)) &
+                                 Exists(Table.objects.filter(store_id=OuterRef('pk'),is_active=True)) &
+                                 Exists(StorePaymentMethod.transfer_methods(OuterRef('pk')))
+        )
         user = self.request.user
         if user and user.is_authenticated and (user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser):
-            return Store.objects.all().prefetch_related('payment_methods', 'kitchen_settings')
-        return Store.objects.filter(is_active=True).prefetch_related('payment_methods', 'kitchen_settings')
-    
-    def list(self, request, *args, **kwargs):
-        # Intelligent Caching for the main store list (no filters/params)
-        # This drastically reduces DB load for the 'Browse' page
-        if not request.query_params:
-            cache_key = "all_stores_list_page_1"
-            cached_data = cache.get(cache_key)
-            if cached_data:
-                return Response(cached_data)
+            return queryset
+        return queryset.filter(is_active=True, billing_paused=False)
 
+    def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
         
         # Apply search filter
-        search = request.query_params.get('search')
-        if search:
+        search_terms = (request.query_params.get('search'), request.query_params.get('category'))
+        for search in filter(None, search_terms):
             from catalog.models import Category, Product
             
             user = request.user
@@ -290,12 +422,42 @@ class StoreViewSet(viewsets.ModelViewSet):
         if store_type:
             queryset = queryset.filter(store_type=store_type)
 
+        ids = request.query_params.get('ids')
+        if ids is not None:
+            store_ids = [value for value in ids.split(',') if value.isascii() and value.isdigit() and len(value) <= 18]
+            queryset = queryset.filter(id__in=store_ids)
+
+        if request.query_params.get('free_delivery') == 'true':
+            queryset = queryset.filter(base_delivery_fee=0)
+
+        sort = request.query_params.get('sort')
+        top_rated = request.query_params.get('top_rated') == 'true'
+        if top_rated or sort == 'rating':
+            queryset = queryset.annotate(browse_rating=Avg('reviews__rating'))
+        if top_rated:
+            queryset = queryset.filter(browse_rating__gte=4.5)
+        if sort == 'rating':
+            queryset = queryset.order_by(F('browse_rating').desc(nulls_last=True), 'id')
+        elif sort == 'popular':
+            queryset = queryset.annotate(browse_reviews=Count('reviews')).order_by('-browse_reviews', 'id')
+        elif sort == 'name':
+            queryset = queryset.order_by('name', 'id')
+        else:
+            queryset = queryset.order_by('id')
+
+        under_30 = request.query_params.get('under_30') == 'true'
         lat = request.query_params.get('lat')
         lng = request.query_params.get('lng')
         
         if lat and lng:
             from stores.geo_utils import annotate_distances, filter_by_radius
-            stores_list = annotate_distances(queryset, lat, lng)
+            stores_list = annotate_distances(queryset, lat, lng, sort_by_distance=sort not in ('rating', 'popular', 'name'))
+            if under_30:
+                # The displayed upper estimate is 25 minutes plus four minutes per kilometer, rounded.
+                stores_list = [
+                    store for store in stores_list
+                    if store.distance_km is not None and store.distance_km * 4 + 25 < 29.5
+                ]
             radius = request.query_params.get('radius')
             if radius and str(radius).lower() not in ['any', 'all', 'none', '']:
                 stores_list = filter_by_radius(stores_list, radius)
@@ -308,12 +470,13 @@ class StoreViewSet(viewsets.ModelViewSet):
             serializer = self.get_serializer(stores_list, many=True)
             return Response(serializer.data)
             
+        if under_30:
+            queryset = queryset.none()
+
         page = self.paginate_queryset(queryset)
         if page is not None:
             serializer = self.get_serializer(page, many=True)
             response = self.get_paginated_response(serializer.data)
-            if not request.query_params:
-                cache.set("all_stores_list_page_1", response.data, 60*60) # Cache for 1 hour
             return response
 
         serializer = self.get_serializer(queryset, many=True)
@@ -321,13 +484,12 @@ class StoreViewSet(viewsets.ModelViewSet):
 
     
     def retrieve(self, request, *args, **kwargs):
-        # Surgical Caching for specific store profiles
+        instance = self.get_object()
         cache_key = f"store_detail_{kwargs.get('pk')}"
         cached_data = cache.get(cache_key)
-        if cached_data:
+        if cached_data and 'owner_username' in cached_data:
             return Response(cached_data)
             
-        instance = self.get_object()
         serializer = self.get_serializer(instance)
         
         # Cache for 24 hours (cleared by signals on update)
@@ -360,7 +522,7 @@ class StoreViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], permission_classes=[permissions.IsAuthenticated])
     def my_store(self, request):
         user = request.user
-        if user.role not in ['SELLER', 'ADMIN', 'SUPERUSER', 'CHEF', 'ACCOUNTANT', 'DELIVERY']:
+        if user.role not in ['SELLER', 'CHEF', 'ACCOUNTANT', 'DELIVERY']:
             return Response({"error": f"Unauthorized. Your role is {user.role}"}, status=403)
             
         store = None
@@ -369,18 +531,9 @@ class StoreViewSet(viewsets.ModelViewSet):
         if user.role == 'SELLER':
             store = Store.objects.filter(owner=user, is_active=True).first()
             
-        # 2. Try to find store by employment (Chefs/Staff)
-        if not store and user.employed_store:
+        elif user.role in ('CHEF', 'ACCOUNTANT', 'DELIVERY'):
             store = user.employed_store
-            
-        # 3. Try to find store for ACCOUNTANT/DELIVERY
-        if not store and user.role in ['ACCOUNTANT', 'DELIVERY'] and user.employed_store:
-            store = user.employed_store
-            
-        # 3. Fallback for ADMIN (See any active store to avoid dashboard crash)
-        if not store and (user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser):
-            store = Store.objects.filter(is_active=True).first()
-            
+
         # 4. Fallback for staff with no employed_store (Return 404 to avoid data leak)
         if not store and user.role in ['CHEF', 'ACCOUNTANT', 'DELIVERY']:
             return Response({"error": "You are not currently linked to any store. Please contact an administrator."}, status=404)
@@ -396,13 +549,16 @@ class StoreViewSet(viewsets.ModelViewSet):
         store = self.get_object()
         
         if request.method == 'POST':
-            number = request.data.get('number')
-            capacity = request.data.get('capacity', 2)
-            if not number:
-                return Response({"error": "Table number is required"}, status=400)
-            table = store.tables.create(number=number, capacity=capacity)
-            return Response({'id': table.id, 'number': table.number, 'capacity': table.capacity, 'is_active': table.is_active}, status=201)
-            
+            from .tv import managed
+            if not managed(request.user).filter(pk=store.pk).exists():
+                return Response(status=403)
+            form = TableSerializer(data={**request.data, 'store':store.pk})
+            form.is_valid(raise_exception=True)
+            if store.tables.filter(number__iexact=form.validated_data['number'], is_active=True).exists():
+                return Response({'error':'Choose a different table number.'}, status=400)
+            form.save()
+            return Response(form.data, status=201)
+
         tables = store.tables.all().values('id', 'number', 'capacity', 'is_active')
         return Response(tables)
 
