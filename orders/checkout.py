@@ -62,7 +62,9 @@ def create_once(view, request, key):
                 return Response({'detail': 'This checkout already has different details.'}, status=409)
             order_id = record.order_id
         else:
-            serializer = view.get_serializer(data=request.data)
+            context = view.get_serializer_context()
+            context["checkout_id_only"] = request.query_params.get("confirmation") == "id"
+            serializer = view.get_serializer(data=request.data, context=context)
             serializer.is_valid(raise_exception=True)
             view.perform_create(serializer)
             order = serializer.instance

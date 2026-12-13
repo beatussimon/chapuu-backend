@@ -36,6 +36,11 @@ certificatesResolvers:
       httpChallenge:
         entryPoint: web
 
+# Retire idle upstream sockets before Uvicorn's 15-second timeout.
+serversTransport:
+  forwardingTimeouts:
+    idleConnTimeout: 2s
+
 providers:
   docker:
     exposedByDefault: false

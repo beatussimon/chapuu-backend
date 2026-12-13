@@ -145,7 +145,7 @@ CORS_ALLOW_HEADERS = (*default_headers, 'idempotency-key')
 CORS_ALLOW_CREDENTIALS = True
 # Only use the larger spool threshold when ASGI admission bounds uploads.
 # Waiting requests have not entered Django's body reader yet.
-FILE_UPLOAD_MAX_MEMORY_SIZE = 1024 * 1024 if int(os.getenv("HTTP_SLOTS", "0")) in (1, 2) else 128 * 1024
+FILE_UPLOAD_MAX_MEMORY_SIZE = 1024 * 1024 if int(os.getenv("HTTP_SLOTS", "0")) in (1, 2, 3) else 128 * 1024
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CORS_ALLOWED_ORIGINS = [
@@ -216,6 +216,12 @@ if USE_REDIS:
     CACHES = {
         "default": {
             "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "OPTIONS": {
+                "pool_class": "config.redis_pool.WorkerPool",
+                "max_connections": 12,
+                "socket_connect_timeout": 2,
+                "socket_timeout": 2,
+            },
             "LOCATION": os.environ.get("REDIS_CACHE_URL", f"redis://{REDIS_HOST}:6379/2"),
         }
     }

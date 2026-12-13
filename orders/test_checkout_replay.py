@@ -43,6 +43,42 @@ class CheckoutReplayTests(TestCase):
             'items': [{'product': self.item.pk, 'quantity': count}],
         })
 
+    def test_id_only_checkout_resolves_all_products_in_one_locked_query(self):
+        from django.test.utils import CaptureQueriesContext
+        products = [self.item] + [
+            Product.objects.create(name=str(n), store=self.store, price=100)
+            for n in range(5)
+        ]
+        payload = {
+            'store': self.store.pk, 'fulfillment_mode': 'TAKEAWAY',
+            'payment_message': 'TEST-PAYMENT-REFERENCE',
+            'items': [{'product': p.pk, 'quantity': 1} for p in products],
+        }
+        url = reverse('order-list') + '?confirmation=id'
+        with CaptureQueriesContext(connection) as queries:
+            reply = submit_with_receipt(self.client, url, payload)
+        self.assertEqual(reply.status_code, 201, reply.data)
+        self.assertEqual(set(reply.data), {'id'})
+        reads = [q for q in queries if 'FROM "catalog_product"' in q['sql']]
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(Order.objects.get().total_amount, 600)
+        self.assertEqual(Order.objects.get().items.count(), 6)
+        self.assertEqual(Payment.objects.get().amount, 600)
+
+    def test_id_only_checkout_rejects_unavailable_and_invalid_products(self):
+        hidden = Product.objects.create(name='Hidden', store=self.store, price=100, is_active=False)
+        for pk in (hidden.pk, 0, -1, 2**63, hidden.pk + 10000, True):
+            with self.subTest(pk=pk):
+                reply = submit_with_receipt(self.client, reverse('order-list') + '?confirmation=id', {
+                    'store': self.store.pk, 'fulfillment_mode': 'TAKEAWAY',
+                    'payment_message': 'TEST-PAYMENT-REFERENCE',
+                    'items': [{'product': pk, 'quantity': 1}],
+                })
+                self.assertEqual(reply.status_code, 400)
+                self.assertFalse(CheckoutRequest.objects.exists())
+                self.assertFalse(Order.objects.exists())
+                self.assertFalse(Payment.objects.exists())
+
     def test_repeat_and_changed_cart(self):
         initial = self.submit(1)
         self.assertEqual(initial.status_code, 201, initial.data)

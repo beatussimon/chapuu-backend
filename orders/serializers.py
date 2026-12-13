@@ -13,6 +13,10 @@ from catalog.options import MAX_LINE_PRICE, price_options
 from orders.models import Order, OrderItem, OrderRescheduleRequest
 
 class OrderItemSerializer(serializers.ModelSerializer):
+    # Validate identifiers here. create() resolves every item in the same
+    # locked, store-scoped query that checks current availability and prices.
+    product = serializers.IntegerField(source='product_id', write_only=True,
+                                       min_value=1, max_value=9223372036854775807)
     selected_options = serializers.DictField(required=False)
     expected_unit_price = serializers.DecimalField(
         max_digits=10, decimal_places=2, min_value=0, required=False, write_only=True,
@@ -90,6 +94,16 @@ class OrderSerializer(serializers.ModelSerializer):
             'delivery_code', 'delivery_code_attempts', 'is_locked', 'is_suspicious', 'reschedule_status', 'reschedule_rejection_reason', 'reschedule_count', 'reschedule_request_count', 'delivery_fee_status'
         ]
 
+
+    def get_field_names(self, declared_fields, info):
+        names = super().get_field_names(declared_fields, info)
+        # Only the keyed ID-only creation path can skip these output fields.
+        if self.context.get("checkout_id_only"):
+            readonly = set(self.Meta.read_only_fields)
+            readonly.update(name for name, field in declared_fields.items() if field.read_only)
+            readonly.add("id")
+            return [name for name in names if name not in readonly]
+        return names
 
     def get_customer_display_name(self, obj):
         if obj.is_instant_payment:
@@ -254,7 +268,7 @@ class OrderSerializer(serializers.ModelSerializer):
             products = {
                 product.pk: product
                 for product in checkout_rows(Product.objects.filter(
-                    pk__in=[item['product'].pk for item in submitted_items],
+                    pk__in=[item['product_id'] for item in submitted_items],
                     store=store,
                     is_active=True,
                 ).order_by('pk'))
@@ -263,7 +277,7 @@ class OrderSerializer(serializers.ModelSerializer):
             quantities = Counter()
             total = Decimal('0')
             for index, item in enumerate(submitted_items):
-                product = products.get(item['product'].pk)
+                product = products.get(item['product_id'])
                 if not product:
                     raise serializers.ValidationError({
                         f'items.{index}.product': 'The selected product is unavailable from this store.',

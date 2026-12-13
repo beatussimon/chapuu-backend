@@ -5,10 +5,11 @@ import asyncio
 class Admission:
     def __init__(self, app, active, waiting=300, timeout=12):
         self.app = app
-        # One checkout per worker keeps receipt parsing and hot stock rows
-        # from occupying all capacity. Other routes retain a separate slot.
-        self.slots = asyncio.Semaphore(max(1, active - 1))
-        self.orders = asyncio.Semaphore(1) if active > 1 else self.slots
+        # Allow one checkout to wait on I/O while another makes progress.
+        # Reserve at least one slot for browsing when multiple slots exist.
+        checkouts = min(2, max(0, active - 1))
+        self.slots = asyncio.Semaphore(max(1, active - checkouts))
+        self.orders = asyncio.Semaphore(checkouts) if checkouts else self.slots
         self.waiting = 0
         self.limit = waiting
         self.timeout = timeout
