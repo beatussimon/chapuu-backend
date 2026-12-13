@@ -50,6 +50,10 @@ productOptions and pricing/price Node tests from apps/web/src/utils.
 Checkout refreshes prices for up to 200 distinct products per basket using the
 existing store details request with a pricing query parameter of comma-separated
 IDs. The response is private and uncached. A product with unavailable or changed
-options must be reviewed before payment. Native uses default choices when no
-selection was made. Products requiring a selection without a default need the
-web product editor before payment.
+options must be reviewed before payment.
+
+On Android, opening a configurable product shows the required and optional
+choices, including any default extras. Customers can clear an optional default,
+edit a line from the cart and review each selection and unit price at checkout.
+Identical selections merge into one cart line. Different choices share the
+product's quantity discount and available stock.
