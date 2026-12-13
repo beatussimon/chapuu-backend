@@ -21,7 +21,7 @@ def digest(value):
 def public_menu(view, request, queryset):
     # The same SELECT supplies active items, current prices, categories, ratings
     # and stock. No dependence on save signals (bulk updates bypass those).
-    products = list(queryset.order_by('pk'))
+    products = list(queryset)
     serializer = view.get_serializer()
     origin = (request.build_absolute_uri('/'), get_current_timezone_name())
     revision = digest((origin, [

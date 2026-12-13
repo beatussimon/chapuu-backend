@@ -73,6 +73,8 @@ class ProductViewSet(viewsets.ModelViewSet):
         ):
             return Response([])
         queryset = self.filter_queryset(self.get_queryset())
+        if store_id:
+            queryset = queryset.order_by('-created_at', '-pk')
         user = request.user
         customer = not user.is_authenticated or (user.role == 'CUSTOMER' and not user.is_superuser)
         if customer and store_id and len(request.query_params) == 1:

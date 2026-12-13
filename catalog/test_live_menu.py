@@ -33,6 +33,21 @@ class LiveMenuTests(TestCase):
     def menu(self, **headers):
         return self.client.get(reverse('product-list'), {'store': self.store.pk}, **headers)
 
+    def test_new_products_lead_the_warm_store_menu_and_seller_list(self):
+        previous = self.menu()
+        second = Product.objects.create(store=self.store, name='Soup', price=90)
+        newest = Product.objects.create(store=self.store, name='Salad', price=100)
+        # Equal timestamps must still give a stable newest-first ordering.
+        Product.objects.filter(pk=second.pk).update(created_at=newest.created_at)
+        Product.objects.filter(pk=self.item.pk).update(name='Updated fish')
+        expected = [newest.pk, second.pk, self.item.pk]
+        changed = self.menu(HTTP_IF_NONE_MATCH=previous['ETag'])
+        self.assertEqual([item['id'] for item in changed.data], expected)
+        self.assertEqual([item['id'] for item in self.menu().data], expected)
+        self.client.force_authenticate(self.seller)
+        seller = self.client.get(reverse('product-list'), {'store': self.store.pk, 'page': 1})
+        self.assertEqual([item['id'] for item in seller.data], expected)
+
     def test_stock_refresh_reuses_static_menu_and_handles_sellout(self):
         first = self.menu()
         self.assertEqual(first.data[0]['stock_quantity'], 3)
