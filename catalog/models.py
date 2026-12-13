@@ -1,3 +1,5 @@
+import uuid
+from django.utils.text import slugify
 from django.db import models
 from stores.models import Store
 from config.image_utils import compress_image
@@ -22,6 +24,16 @@ class Category(models.Model):
         return self.name
 
 class Product(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+
+    @property
+    def slug(self):
+        return slugify(self.name).replace('_', '-')[:90].strip('-') or 'product'
+
+    @property
+    def public_path(self):
+        return f'/products/{self.slug}-{self.public_id}'
+
     class FulfillmentMode(models.TextChoices):
         TAKEAWAY = 'TAKEAWAY', 'Takeaway'
         DELIVERY = 'DELIVERY', 'Delivery'

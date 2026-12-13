@@ -13,7 +13,7 @@ def thumbnail_version(image):
 def product_thumbnail_url(product):
     if not product.image or not product.pk:
         return None
-    path = reverse('product-thumbnail', kwargs={'pk': product.pk})
+    path = reverse('product-thumbnail', kwargs={'pk': product.public_id})
     return f'{path}?v={thumbnail_version(product.image)}'
 
 

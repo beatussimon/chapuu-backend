@@ -140,6 +140,8 @@ def collection_products(products, collection, filters):
 def serialize_food_item(product, request):
     return {
         'id': product.pk,
+        'public_id': str(product.public_id),
+        'slug': product.slug,
         'name': product.name,
         'store_id': product.store_id,
         'store_name': product.store.name,

@@ -4,6 +4,8 @@ from tempfile import TemporaryDirectory
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
+from django.utils.html import escapejs
+from rest_framework.test import APIClient
 from PIL import Image
 
 from catalog.models import Product
@@ -22,10 +24,10 @@ class ProductShareTests(TestCase):
         response = self.client.get(self.link, {'ref': 'ignored'}, secure=True)
         self.assertContains(response, 'content="Tea &quot;Special&quot; &lt;Cup&gt;"')
         self.assertContains(response, 'Tea &amp; Co on Chapuu')
-        self.assertContains(response, f'content="https://testserver{self.link}"')
+        self.assertContains(response, f'content="https://testserver{self.product.public_path}"')
         self.assertContains(response, 'content="https://testserver/logo.png"')
         self.assertNotContains(response, 'ignored')
-        self.assertContains(response, f'location.replace("/products/{self.product.pk}")')
+        self.assertContains(response, f'location.replace("{escapejs(self.product.public_path)}")')
 
     def test_only_public_products_are_shared(self):
         self.client.force_login(self.store.owner)
@@ -50,3 +52,23 @@ class ProductShareTests(TestCase):
             Store.objects.filter(pk=self.store.pk).update(billing_paused=True)
             self.assertEqual(self.client.get(url).status_code, 404)
             self.assertEqual(self.client.get(self.link).status_code, 404)
+
+    def test_uuid_survives_rename_and_favorite_changes(self):
+        uuid = str(self.product.public_id)
+        self.assertEqual(self.product.public_path, f'/products/tea-special-cup-{uuid}')
+        url = f'/api/products/{uuid}/'
+        data = self.client.get(url).json()
+        self.assertEqual(data['public_id'], uuid)
+        self.assertEqual(data['slug'], 'tea-special-cup')
+        self.assertEqual(self.client.get('/api/products/invalid-key/').status_code, 404)
+        Product.objects.filter(pk=self.product.pk).update(name='Green Tea')
+        self.assertEqual(self.client.get(url).json()['slug'], 'green-tea')
+        page = self.client.get(reverse('product-share', args=[uuid]))
+        self.assertContains(page, f'href="/products/green-tea-{uuid}"')
+        customer = User.objects.create_user(username='buyer')
+        self.client = APIClient()
+        self.client.force_authenticate(customer)
+        self.assertEqual(self.client.put(url+'favorite/').status_code, 204)
+        self.assertTrue(customer.favorite_products.filter(pk=self.product.pk).exists())
+        self.assertEqual(self.client.delete(url+'favorite/').status_code, 204)
+        self.assertFalse(customer.favorite_products.exists())

@@ -21,7 +21,7 @@ class ProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = [
-            'id', 'store', 'store_id', 'store_name', 'store_is_business', 'store_is_open', 'category', 'category_name', 'name', 'description',
+            'id', 'public_id', 'slug', 'store', 'store_id', 'store_name', 'store_is_business', 'store_is_open', 'category', 'category_name', 'name', 'description',
             'price', 'volume_prices', 'image', 'image_url', 'thumbnail_url', 'image2', 'image2_url', 'requires_inventory', 'requires_kitchen',
             'estimated_prep_time_minutes', 'options', 'is_active', 'created_at',
             'stock_quantity', 'computed_is_available', 'avg_rating', 'review_count'

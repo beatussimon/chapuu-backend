@@ -25,7 +25,10 @@ class IsSellerOrAdminForWrite(permissions.BasePermission):
 
 from catalog.menu import public_menu, public_products
 
-class ProductViewSet(viewsets.ModelViewSet):
+from config.references import PublicLookupMixin, reference
+
+
+class ProductViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     """
     Full CRUD for products.
     - Customers see only active products (read-only via permissions).
@@ -40,7 +43,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['get'], authentication_classes=[])
     def thumbnail(self, request, pk=None):
         product = get_object_or_404(
-            Product.objects.filter(is_active=True, store__is_active=True, store__billing_paused=False).only('image'), pk=pk
+            Product.objects.filter(is_active=True, store__is_active=True, store__billing_paused=False).only('image'), **reference(pk)
         )
         if not product.image:
             raise Http404
@@ -119,7 +122,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     def related(self, request, pk=None):
         from catalog.stats_views import annotate_product_reviews, billboard_products
 
-        source = get_object_or_404(public_products().only('store_id', 'category_id'), pk=pk)
+        source = get_object_or_404(public_products().only('store_id', 'category_id'), **reference(pk))
         products = billboard_products({}).exclude(pk=source.pk)
         # Use the seller's menu first, then favor matching categories across stores.
         ranking = [Case(When(store_id=source.store_id, then=0), default=1)]
@@ -137,12 +140,13 @@ class ProductViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['put', 'delete'], permission_classes=[permissions.IsAuthenticated])
     def favorite(self, request, pk=None):
         saved = request.user.favorite_products
-        if not pk.isascii() or not pk.isdecimal() or len(pk) > 19 or int(pk) > 9223372036854775807:
-            raise Http404
+        lookup = reference(pk)
         if request.method == 'DELETE':
-            saved.remove(pk)
+            product_id = saved.filter(**lookup).values_list('pk', flat=True).first()
+            if product_id:
+                saved.remove(product_id)
         else:
-            saved.add(get_object_or_404(public_products(), pk=pk))
+            saved.add(get_object_or_404(public_products(), **lookup))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def create(self, request, *args, **kwargs):

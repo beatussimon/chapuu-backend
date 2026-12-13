@@ -8,26 +8,27 @@ from django.urls import reverse
 from django.views.decorators.http import require_safe
 from PIL import Image, ImageOps
 
+from config.references import reference
 from .menu import public_products
 from .thumbnails import thumbnail_version
 
 
 @require_safe
 def product_share(request, pk):
-    product = get_object_or_404(public_products().select_related('store'), pk=pk)
+    product = get_object_or_404(public_products().select_related('store'), **reference(pk))
     photo = product.image or product.image2 or product.store.image
-    image_path = reverse('product-share-image', args=[pk, thumbnail_version(photo)]) if photo else '/logo.png'
+    image_path = reverse('product-share-image', args=[product.public_id, thumbnail_version(photo)]) if photo else '/logo.png'
     return render(request, 'catalog/product_share.html', {
         'product': product,
-        'share_url': request.build_absolute_uri(reverse('product-share', args=[pk])),
+        'share_url': request.build_absolute_uri(product.public_path),
         'image_url': request.build_absolute_uri(image_path),
-        'product_path': f'/products/{pk}',
+        'product_path': product.public_path,
     })
 
 
 @require_safe
 def product_share_image(request, pk, version):
-    product = get_object_or_404(public_products().select_related('store'), pk=pk)
+    product = get_object_or_404(public_products().select_related('store'), **reference(pk))
     photo = product.image or product.image2 or product.store.image
     if not photo or version != thumbnail_version(photo):
         raise Http404
