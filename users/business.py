@@ -177,8 +177,21 @@ def locations(request):
         'id', 'public_id', 'handle', 'name', 'location', 'is_open', 'store_type', 'is_active', 'billing_paused',
         is_business=F('owner__is_business'),
     ))
+    # Reporting is independent of the workspace used for orders and POS.
+    # Build the selector from the same authorized rows, before aggregating.
+    choices = None
+    if 'location' in request.query_params:
+        if not owner:
+            raise PermissionDenied('Only business owners can select a location.')
+        selected = serializers.UUIDField().run_validation(request.query_params['location'])
+        choices = [{key: row[key] for key in ('public_id', 'name', 'location')} for row in rows]
+        rows = [row for row in rows if row['public_id'] == selected]
+        if not rows:
+            raise ValidationError({'detail': 'Location unavailable. Choose another location.'})
     ids = [row['id'] for row in rows]
     report = order_report(rows, start, end, days)
+    if choices is not None:
+        report['locations'] = choices
     headcounts = dict(User.objects.filter(
         employed_store_id__in=ids, is_active=True, role__in=STAFF_ROLES,
     ).values('employed_store_id').annotate(size=Count('pk')).values_list('employed_store_id', 'size'))

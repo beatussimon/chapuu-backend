@@ -77,6 +77,37 @@ class BusinessTests(APITestCase):
         self.client.force_authenticate(self.manager)
         self.assertEqual(self.client.get('/api/business/?days=7').data['totals']['sales'], 150)
 
+    def test_location_filter_scopes_owner_metrics_and_preserves_choices(self):
+        from billing.models import CommissionLedgerEntry
+
+        for store, amount, mode in [(self.a, 500, 'DELIVERY'), (self.b, 300, 'PICKUP'), (self.c, 800, 'PICKUP')]:
+            order = Order.objects.create(store=store, total_amount=amount, state='COMPLETED', fulfillment_mode=mode)
+            CommissionLedgerEntry.objects.create(store=store, order=order, order_amount=amount, commission_amount=amount // 50)
+        Order.objects.create(store=self.b, total_amount=100, state='CANCELLED')
+        old = Order.objects.create(store=self.b, total_amount=700, state='COMPLETED', fulfillment_mode='DELIVERY')
+        Order.objects.filter(pk=old.pk).update(created_at=timezone.now()-timedelta(days=9))
+
+        def fetch(store, days=7):
+            return self.client.get('/api/business/', {'location': str(store.public_id), 'days': days})
+
+        data = fetch(self.b).data
+        self.assertEqual([s['id'] for s in data['stores']], [self.b.id])
+        self.assertEqual({s['public_id'] for s in data['locations']}, {self.a.public_id, self.b.public_id})
+        self.assertEqual(data['totals'], {'sales': 300, 'orders': 2, 'completed': 1, 'staff': 1})
+        self.assertEqual(data['kpi']['total_commission'], 6)
+        self.assertEqual(data['kpi']['net_revenue'], 294)
+        self.assertEqual(data['kpi']['completion_rate'], 50)
+        self.assertEqual(data['fulfillment_breakdown'], [{'fulfillment_mode': 'PICKUP', 'count': 1}])
+        self.assertEqual(sum(p['orders'] for p in data['trend']), 2)
+        self.assertEqual(sum(p['net_revenue'] for p in data['revenue_by_period']), 294)
+        self.assertEqual(fetch(self.b, 30).data['totals']['sales'], 1000)
+        self.assertEqual(self.client.get('/api/business/?days=7').data['totals']['sales'], 800)
+        self.assertEqual(fetch(self.c).status_code, 400)
+        self.assertEqual(self.client.get('/api/business/?location=invalid').status_code, 400)
+        self.client.force_authenticate(self.manager)
+        self.assertEqual(fetch(self.b).status_code, 403)
+        self.assertEqual([s['id'] for s in self.client.get('/api/business/').data['stores']], [self.a.id])
+
     def test_owner_overview_uses_posted_fees_and_completed_fulfillment(self):
         from billing.models import CommissionLedgerEntry
 
