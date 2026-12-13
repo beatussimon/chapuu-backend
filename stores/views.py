@@ -123,6 +123,14 @@ class StoreGalleryImageViewSet(viewsets.ModelViewSet):
             
         serializer.save()
 
+    def perform_update(self, serializer):
+        from rest_framework.exceptions import PermissionDenied
+        user = self.request.user
+        store = serializer.instance.store
+        if store.owner_id != user.pk and user.role not in ('ADMIN', 'SUPERUSER') and not user.is_superuser:
+            raise PermissionDenied()
+        serializer.save(store=store)
+
     def perform_destroy(self, instance):
         # Authorization check: Only store owner or Admin/Superuser
         is_admin_or_su = self.request.user.role in ['ADMIN', 'SUPERUSER'] or self.request.user.is_superuser
@@ -499,6 +507,45 @@ class StoreViewSet(viewsets.ModelViewSet):
         return Response(self.get_serializer(instance).data,
                         headers={'Cache-Control': 'private, no-store'})
 
+    @transaction.atomic
+    def perform_create(self, serializer):
+        from rest_framework.exceptions import PermissionDenied, ValidationError
+        user = self.request.user
+        if user.role not in ('ADMIN', 'SUPERUSER') and not user.is_superuser:
+            raise PermissionDenied('Use the approved seller or Business onboarding flow.')
+        owner = User.objects.select_for_update().get(pk=serializer.validated_data['owner'].pk)
+        if not owner.is_business and Store.objects.filter(owner=owner).exists():
+            raise ValidationError({'owner': 'Upgrade this seller to Business before adding locations.'})
+        store = serializer.save(owner=owner)
+        KitchenSettings.objects.get_or_create(store=store)
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        from rest_framework.exceptions import PermissionDenied, ValidationError
+        user = self.request.user
+        store = serializer.instance
+        if user.role not in ('ADMIN', 'SUPERUSER') and not user.is_superuser:
+            if user.role != 'SELLER' or store.owner_id != user.pk:
+                raise PermissionDenied()
+            if serializer.validated_data.get('owner', user) != user or (
+                serializer.validated_data.get('is_active', store.is_active) != store.is_active
+            ):
+                raise PermissionDenied('Only administrators can change ownership or activation.')
+        owner = serializer.validated_data.get('owner')
+        if owner and owner.pk != store.owner_id:
+            owner = User.objects.select_for_update().get(pk=owner.pk)
+            if not owner.is_business and owner.stores.exists():
+                raise ValidationError({'owner': 'Upgrade this seller to Business before transferring locations.'})
+            User.objects.filter(branch_admin_for=store).update(branch_admin_for=None)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        from rest_framework.exceptions import PermissionDenied
+        user = self.request.user
+        if user.role not in ('ADMIN', 'SUPERUSER') and not user.is_superuser:
+            raise PermissionDenied()
+        instance.delete()
+
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -530,7 +577,12 @@ class StoreViewSet(viewsets.ModelViewSet):
         
         # 1. Try to find store by ownership (Sellers)
         if user.role == 'SELLER':
-            store = Store.objects.filter(owner=user, is_active=True).first()
+            stores = Store.objects.filter(owner=user, is_active=True)
+            selected = request.query_params.get('store')
+            if selected is not None:
+                from users.business import store_id
+                stores = stores.filter(pk=store_id(selected))
+            store = stores.first()
             
         elif user.role in ('CHEF', 'ACCOUNTANT', 'DELIVERY'):
             store = user.employed_store
@@ -847,8 +899,11 @@ class SellerApplicationViewSet(viewsets.ModelViewSet):
         if not app.digital_signature:
             return Response({"error": "Cannot approve without digital signature"}, status=400)
             
+        applicant = User.objects.select_for_update().get(pk=app.applicant_id)
+        if not applicant.is_business and applicant.stores.exists():
+            return Response({'error': 'Upgrade this seller to Business before adding locations.'}, status=400)
         store = Store.objects.create(
-            owner=app.applicant,
+            owner=applicant,
             name=app.store_name,
             store_type=app.store_type,
             location=app.location,
@@ -867,7 +922,6 @@ class SellerApplicationViewSet(viewsets.ModelViewSet):
             store.image = first_photo.image
             store.save(update_fields=['image'])
             
-        applicant = app.applicant
         if applicant.role == 'CUSTOMER':
             applicant.role = 'SELLER'
             applicant.save(update_fields=['role'])

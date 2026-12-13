@@ -41,6 +41,12 @@ class SellerAnalyticsViewSet(viewsets.ViewSet):
         if user.role == 'SELLER':
             orders_qs = orders_qs.filter(store__owner=user)
 
+        selected = request.query_params.get('store')
+        if selected is not None:
+            from users.business import store_id
+            selected = store_id(selected)
+            orders_qs = orders_qs.filter(store_id=selected)
+
         all_orders = orders_qs
         completed = orders_qs.filter(state='COMPLETED')
 
@@ -59,6 +65,8 @@ class SellerAnalyticsViewSet(viewsets.ViewSet):
         )
         if user.role == 'SELLER':
             ledger_qs = ledger_qs.filter(store__owner=user)
+        if selected is not None:
+            ledger_qs = ledger_qs.filter(store_id=selected)
 
         total_commission = ledger_qs.aggregate(total=Sum('commission_amount'))['total'] or 0
         net_revenue = float(total_revenue) - float(total_commission)

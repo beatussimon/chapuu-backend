@@ -122,6 +122,7 @@ class StoreGalleryImageSerializer(serializers.ModelSerializer):
 
 class StoreSerializer(serializers.ModelSerializer):
     accepts_reservations = serializers.BooleanField(read_only=True)
+    is_business = serializers.BooleanField(source='owner.is_business', read_only=True)
     owner_username = serializers.CharField(source='owner.username', read_only=True)
     kitchen_settings = KitchenSettingsSerializer(read_only=True)
     payment_methods = StorePaymentMethodSerializer(many=True, read_only=True)
@@ -134,7 +135,7 @@ class StoreSerializer(serializers.ModelSerializer):
     class Meta:
         model = Store
         fields = [
-            'id', 'owner', 'owner_username', 'name', 'store_type', 'location', 'latitude', 'longitude', 'directions',
+            'id', 'owner', 'owner_username', 'is_business', 'name', 'store_type', 'location', 'latitude', 'longitude', 'directions',
             'requires_table_for_dine_in', 'contact_phone', 'accepts_reservations',
             'contact_email', 'image', 'image_url', 'is_active', 'is_open', 'working_hours', 
             'base_delivery_fee', 'created_at', 'free_trial_start', 'free_trial_end', 'kitchen_settings', 'payment_methods',
