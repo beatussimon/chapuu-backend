@@ -47,7 +47,7 @@ def send_order_push(order_id, expected_state):
             messages = []
 
             title = f"Order Update: {order.store.name}"
-            body = f"Your order is now {order.get_state_display()}."
+            body = f"Order {order.code} is now {order.get_state_display()}."
 
             for device in devices:
                 messages.append({
@@ -55,7 +55,7 @@ def send_order_push(order_id, expected_state):
                     'sound': 'default',
                     'title': title,
                     'body': body,
-                    'data': {'orderId': order.id, 'state': order.state},
+                    'data': {'orderId': str(order.public_id), 'state': order.state},
                 })
 
             response = requests.post(

@@ -1,3 +1,4 @@
+from config.references import PublicLookupMixin, reference
 from django.db.models import Count
 from rest_framework import viewsets, permissions
 from rest_framework.pagination import PageNumberPagination
@@ -33,7 +34,7 @@ class CustomerReviewAccess(permissions.BasePermission):
         return request.method in permissions.SAFE_METHODS or obj.customer_id == request.user.pk
 
 
-class StoreReviewViewSet(viewsets.ModelViewSet):
+class StoreReviewViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     serializer_class = StoreReviewSerializer
     permission_classes = [CustomerReviewAccess]
     pagination_class = StoreReviewPagination

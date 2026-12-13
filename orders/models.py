@@ -1,9 +1,17 @@
+import uuid
 from django.db import models
 from django.conf import settings
 from stores.models import Store, Table
 from catalog.models import Product
 
 class Order(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+
+    @property
+    def code(self):
+        from orders.codes import order_code
+        return order_code(self.pk, self.created_at) if self.pk and self.created_at else None
+
     class State(models.TextChoices):
         CREATED = 'CREATED', 'Created'
         AWAITING_PAYMENT = 'AWAITING_PAYMENT', 'Awaiting Payment'
@@ -105,9 +113,10 @@ class Order(models.Model):
         ]
 
     def __str__(self):
-        return f"Order #{self.id} for {self.store.name} - {self.state}"
+        return f"Order {self.code} for {self.store.name} - {self.state}"
 
 class OrderItem(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='items')
     product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='order_items')
     quantity = models.PositiveIntegerField(default=1)

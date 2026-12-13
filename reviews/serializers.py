@@ -9,7 +9,7 @@ class StoreReviewSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = StoreReview
-        fields = ('id', 'store', 'customer_username', 'customer_name', 'customer_profile_picture',
+        fields = ('id', 'public_id', 'store', 'customer_username', 'customer_name', 'customer_profile_picture',
                   'order', 'product', 'product_name', 'rating', 'comment', 'created_at')
         extra_kwargs = {'order': {'write_only': True}}
 

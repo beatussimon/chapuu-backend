@@ -90,7 +90,7 @@ def prepare(user):
     }
     return requests.Request(
         "POST",
-        url + "/api/orders/?confirmation=id",
+        url + "/api/orders/?confirmation=uuid",
         headers=h,
         data={"order_payload": json.dumps(data)},
         files={"payment_receipt": ("test.jpg", receipt, "image/jpeg")},
@@ -315,7 +315,7 @@ for n in batches():
     assert orders.filter(total_amount=1000).count() == total
     assert (
         orders.count() == total
-        and dict(orders.values_list("customer_id", "id")) == expected
+        and {buyer: str(key) for buyer, key in orders.values_list("customer_id", "public_id")} == expected
     )
     assert (
         payments.count() == total

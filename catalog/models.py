@@ -5,6 +5,7 @@ from stores.models import Store
 from config.image_utils import compress_image
 
 class Category(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name='categories', null=True, blank=True)
     name = models.CharField(max_length=100)
     parent = models.ForeignKey('self', on_delete=models.CASCADE, null=True, blank=True, related_name='subcategories')
@@ -160,6 +161,7 @@ class Product(models.Model):
         return self.name
 
 class Ingredient(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name='ingredients')
     name = models.CharField(max_length=100)
     unit_of_measure = models.CharField(max_length=50) # e.g., kg, liters, pieces
@@ -169,6 +171,7 @@ class Ingredient(models.Model):
         return f"{self.name} ({self.unit_of_measure})"
 
 class InventoryStock(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     product = models.OneToOneField(Product, on_delete=models.CASCADE, related_name='stock', null=True, blank=True)
     ingredient = models.OneToOneField(Ingredient, on_delete=models.CASCADE, related_name='stock', null=True, blank=True)
     quantity = models.DecimalField(max_digits=10, decimal_places=2, default=0.0)
@@ -190,6 +193,7 @@ class InventoryStock(models.Model):
         return f"Stock for {target}: {self.quantity}"
 
 class RecipeIngredient(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='recipe_ingredients')
     ingredient = models.ForeignKey(Ingredient, on_delete=models.CASCADE, related_name='recipes')
     quantity_required = models.DecimalField(max_digits=10, decimal_places=2, default=1.0)

@@ -14,7 +14,7 @@ class GlobalPaymentMethodSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = GlobalPaymentMethod
-        fields = ['id', 'name', 'logo', 'logo_url', 'requires_account_details', 'is_active']
+        fields = ['id', 'public_id', 'name', 'logo', 'logo_url', 'requires_account_details', 'is_active']
 
     def get_logo_url(self, obj):
         if obj.logo:
@@ -110,7 +110,7 @@ class StoreGalleryImageSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = StoreGalleryImage
-        fields = ['id', 'store', 'image', 'image_url', 'caption', 'created_at']
+        fields = ['id', 'public_id', 'store', 'image', 'image_url', 'caption', 'created_at']
 
     def get_image_url(self, obj):
         if obj.image:
@@ -121,6 +121,12 @@ class StoreGalleryImageSerializer(serializers.ModelSerializer):
         return None
 
 class StoreSerializer(serializers.ModelSerializer):
+    handle = serializers.CharField(max_length=49, required=False)
+
+    def validate_handle(self, value):
+        from stores.handles import normalize
+        return normalize(value)
+
     accepts_reservations = serializers.BooleanField(read_only=True)
     is_business = serializers.BooleanField(source='owner.is_business', read_only=True)
     owner_username = serializers.CharField(source='owner.username', read_only=True)
@@ -135,7 +141,7 @@ class StoreSerializer(serializers.ModelSerializer):
     class Meta:
         model = Store
         fields = [
-            'id', 'owner', 'owner_username', 'is_business', 'business_paused', 'main_store', 'name', 'store_type', 'location', 'latitude', 'longitude', 'directions',
+            'id', 'public_id', 'handle', 'owner', 'owner_username', 'is_business', 'business_paused', 'main_store', 'name', 'store_type', 'location', 'latitude', 'longitude', 'directions',
             'discount_percent', 'discount_minimum',
             'requires_table_for_dine_in', 'contact_phone', 'accepts_reservations',
             'contact_email', 'image', 'image_url', 'is_active', 'is_open', 'working_hours', 
@@ -216,7 +222,7 @@ class TableSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Table
-        fields = ['id', 'store', 'number', 'capacity', 'is_active']
+        fields = ['id', 'public_id', 'store', 'number', 'capacity', 'is_active']
 
 class AdvertisementSerializer(serializers.ModelSerializer):
     store_name = serializers.CharField(source='store.name', read_only=True)
@@ -227,7 +233,7 @@ class AdvertisementSerializer(serializers.ModelSerializer):
 class CurrencyConfigSerializer(serializers.ModelSerializer):
     class Meta:
         model = CurrencyConfig
-        fields = ['id', 'code', 'name', 'symbol', 'rate_to_base', 'is_default', 'is_active']
+        fields = ['id', 'public_id', 'code', 'name', 'symbol', 'rate_to_base', 'is_default', 'is_active']
 
 class NoticeSerializer(serializers.ModelSerializer):
     created_by_username = serializers.CharField(source='created_by.username', read_only=True)
@@ -235,7 +241,7 @@ class NoticeSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Notice
-        fields = ['id', 'title', 'message', 'store', 'target_user', 'created_by', 'created_by_username', 'is_read', 'created_at']
+        fields = ['id', 'public_id', 'title', 'message', 'store', 'target_user', 'created_by', 'created_by_username', 'is_read', 'created_at']
         read_only_fields = ['created_by']
 
     def get_is_read(self, obj):
@@ -264,7 +270,7 @@ class ApplicationDocumentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ApplicationDocument
-        fields = ['id', 'image', 'image_url', 'caption', 'uploaded_at']
+        fields = ['id', 'public_id', 'image', 'image_url', 'caption', 'uploaded_at']
 
     def get_image_url(self, obj):
         if obj.image:
@@ -297,7 +303,7 @@ class SellerApplicationListSerializer(serializers.ModelSerializer):
     class Meta:
         model = SellerApplication
         fields = [
-            'id', 'applicant_username', 'applicant_name', 'store_name', 'store_type', 
+            'id', 'public_id', 'applicant_username', 'applicant_name', 'store_name', 'store_type',
             'status', 'submitted_by_username', 'created_at', 'updated_at', 
             'venue_photos_count', 'contact_phone', 'contact_email', 'location', 
             'digital_signature', 'venue_photos', 'estimated_customer_base', 
@@ -315,6 +321,6 @@ class SellerApplicationListSerializer(serializers.ModelSerializer):
 class CustomerApplicationStatusSerializer(serializers.ModelSerializer):
     class Meta:
         model = SellerApplication
-        fields = ['id', 'store_name', 'store_type', 'location', 'status', 'rejection_reason', 'created_at', 'updated_at', 'digital_signature']
+        fields = ['id', 'public_id', 'store_name', 'store_type', 'location', 'status', 'rejection_reason', 'created_at', 'updated_at', 'digital_signature']
         read_only_fields = fields
 

@@ -98,9 +98,9 @@ def details(seller, admin=False):
     data = {'business': seller.is_business, 'request': None}
     if record:
         data['request'] = {
-            'id': record.id, 'status': record.status, 'agreement': record.agreement, 'addendum': record.addendum,
+            'id': record.id, 'public_id': str(record.public_id), 'status': record.status, 'agreement': record.agreement, 'addendum': record.addendum,
             'signature': record.signature, 'agreed_at': record.agreed_at, 'created_at': record.created_at,
-            'documents': list(record.documents.order_by('id').values('id', 'label', 'media_type')),
+            'documents': list(record.documents.order_by('id').values('id', 'public_id', 'label', 'media_type')),
         }
     if admin:
         main = main_location(seller)
@@ -253,7 +253,8 @@ def document(request, pk):
         if user.role != 'SELLER':
             raise PermissionDenied()
         docs = docs.filter(request__seller=user)
-    doc = get_object_or_404(docs, pk=pk)
+    from config.references import reference
+    doc = get_object_or_404(docs, **reference(pk))
     response = HttpResponse(bytes(doc.content), content_type=doc.media_type)
     response['Content-Disposition'] = f'attachment; filename="business-{doc.pk}.{TYPES[doc.media_type]}"'
     response['Cache-Control'] = 'private, no-store'

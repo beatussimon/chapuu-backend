@@ -1,8 +1,10 @@
+import uuid
 from django.db import models
 from django.conf import settings
 from decimal import Decimal
 
 class CommissionLedgerEntry(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     class EntryType(models.TextChoices):
         COMMISSION = 'COMMISSION', 'Fulfillment Commission'
         CANCELLATION_FEE = 'CANCELLATION_FEE', 'Scheduled Cancellation Platform Share'
@@ -23,6 +25,7 @@ class CommissionLedgerEntry(models.Model):
         return f"{self.store.name} - {self.entry_type} - {self.commission_amount}"
 
 class MonthlyInvoice(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     class Status(models.TextChoices):
         UNPAID = 'UNPAID', 'Unpaid'
         PENDING_REVIEW = 'PENDING_REVIEW', 'Pending Review'
@@ -54,6 +57,7 @@ class MonthlyInvoice(models.Model):
         return f"{self.store.name} Invoice - {self.year}/{self.month:02d} ({self.status})"
 
 class CommissionPayment(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     class Status(models.TextChoices):
         PENDING = 'PENDING', 'Pending Review'
         APPROVED = 'APPROVED', 'Approved'
@@ -79,6 +83,7 @@ class CommissionPayment(models.Model):
         return f"{self.invoice.store.name} Payment - {self.amount} ({self.status})"
 
 class PlatformPaymentMethod(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     global_payment_method = models.ForeignKey(
         'stores.GlobalPaymentMethod', on_delete=models.PROTECT, null=True,
         related_name='platform_accounts',

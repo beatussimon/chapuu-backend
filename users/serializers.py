@@ -24,7 +24,7 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ('id', 'billing_paused', 'is_active', 'username', 'password', 'role', 'phone_number', 'employed_store', 'loyalty_points', 
+        fields = ('id', 'public_id', 'billing_paused', 'is_active', 'username', 'password', 'role', 'phone_number', 'employed_store', 'loyalty_points',
                   'first_name', 'last_name', 'email', 'accepted_liability_policy', 'policy_accepted_at', 'profile_picture', 'favorite_stores', 'favorite_products', 'is_business', 'branch_admin_for', 'business_request_status')
         read_only_fields = ('loyalty_points', 'policy_accepted_at', 'favorite_stores', 'favorite_products', 'is_business', 'branch_admin_for')
 
@@ -118,7 +118,7 @@ class StaffSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ('id', 'username', 'password', 'first_name', 'last_name', 'email', 'role', 'phone_number', 'is_active', 'employed_store', 'store_name', 'store_is_business')
+        fields = ('id', 'public_id', 'username', 'password', 'first_name', 'last_name', 'email', 'role', 'phone_number', 'is_active', 'employed_store', 'store_name', 'store_is_business')
         read_only_fields = ('employed_store',)
 
     def validate_role(self, value):

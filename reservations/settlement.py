@@ -72,7 +72,7 @@ def settle(session, request):
     require(bill < Decimal('100000000'), 'Bill exceeds the supported amount.')
     receipt = {
         'reservation':booking.pk, 'deposit':str(booking.deposit_amount),
-        'preorder':meal.pk if meal else None, 'prepaid':str(prepaid),
+        'preorder':meal.pk if meal else None, 'preorder_code':meal.code if meal else None, 'prepaid':str(prepaid),
         'bill':str(bill), 'collected':str(max(balance,0)), 'returned':str(max(-balance,0)),
         'meals':[{'name':line.product.name,'quantity':line.quantity,'options':line.option_summary,
                   'amount':str(line.unit_price*line.quantity)}

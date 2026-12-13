@@ -114,7 +114,7 @@ class SubcategorySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Category
-        fields = ['id', 'name', 'icon', 'parent', 'is_system', 'product_count', 'image_url']
+        fields = ['id', 'public_id', 'name', 'icon', 'parent', 'is_system', 'product_count', 'image_url']
 
     def get_product_count(self, obj):
         if hasattr(obj, 'direct_count'):
@@ -133,7 +133,7 @@ class CategorySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Category
-        fields = ('id', 'store', 'name', 'parent', 'icon', 'is_system', 'product_count', 'image_url', 'subcategories')
+        fields = ('id', 'public_id', 'store', 'name', 'parent', 'icon', 'is_system', 'product_count', 'image_url', 'subcategories')
 
     def get_subcategories(self, obj):
         if hasattr(obj, 'visible_children'):
@@ -160,7 +160,7 @@ class InventoryStockSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = InventoryStock
-        fields = ['id', 'product', 'product_name', 'ingredient', 'ingredient_name', 'quantity', 'low_stock_threshold']
+        fields = ['id', 'public_id', 'product', 'product_name', 'ingredient', 'ingredient_name', 'quantity', 'low_stock_threshold']
 
 class IngredientSerializer(serializers.ModelSerializer):
     class Meta:
@@ -173,4 +173,4 @@ class RecipeIngredientSerializer(serializers.ModelSerializer):
     
     class Meta:
         model = RecipeIngredient
-        fields = ['id', 'product', 'ingredient', 'ingredient_name', 'unit_of_measure', 'quantity_required']
+        fields = ['id', 'public_id', 'product', 'ingredient', 'ingredient_name', 'unit_of_measure', 'quantity_required']

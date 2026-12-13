@@ -1,8 +1,10 @@
+import uuid
 from django.db import models
 from orders.models import Order
 from reservations.models import Reservation
 
 class Payment(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     class Status(models.TextChoices):
         PENDING  = 'PENDING',  'Pending'
         VERIFIED = 'VERIFIED', 'Verified'    # Accountant confirmed offline receipt
@@ -31,6 +33,7 @@ class Payment(models.Model):
         return f"Payment {self.id} — {self.status} — {self.amount} {self.currency} ({target})"
 
 class Refund(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     payment    = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name='refunds')
     amount     = models.DecimalField(max_digits=10, decimal_places=2)
     reason     = models.TextField()

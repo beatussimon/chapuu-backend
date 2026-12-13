@@ -96,10 +96,13 @@ from catalog.search_views import TrendingSearchView, UniversalSearchView
 urlpatterns = [
     path('api/business/', business.locations),
     path('api/business/upgrade/', business_requests.seller_request),
+    path('api/business/documents/<uuid:pk>/', business_requests.document),
+    path('api/business/<uuid:pk>/', business.branch),
     path('api/business/documents/<int:pk>/', business_requests.document),
     path('api/business/<int:pk>/', business.branch),
     path('api/tv/stores/', tv.stores),
     path('api/tv/orders/', tv.queue),
+    path('api/tv/<uuid:pk>/', tv.display),
     path('api/tv/<int:pk>/', tv.display),
     path('', root_redirect),
     path('favicon.ico', favicon_view),

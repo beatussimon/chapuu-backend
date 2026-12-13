@@ -145,6 +145,7 @@ def serialize_food_item(product, request):
         'name': product.name,
         'store_id': product.store_id,
         'store_name': product.store.name,
+        'store_handle': product.store.handle,
         'store_is_business': product.store_is_business,
         'has_options': bool(product.options),
         'store_is_open': product.store.is_open,
@@ -174,6 +175,7 @@ def billboard_top_stores(stores, filters, request):
     return [
         {
             'id': store.pk,
+            'handle': store.handle, 'public_id': str(store.public_id),
             'name': store.name,
             'is_business': store.is_business,
             'location': store.location,

@@ -8,6 +8,20 @@ class OrderConsumer(AsyncWebsocketConsumer):
         self.store_id = self.scope['url_route']['kwargs'].get('store_id')
         self.order_id = self.scope['url_route']['kwargs'].get('order_id')
         
+        if self.store_id and not self.store_id.isdecimal():
+            from stores.models import Store
+            from config.references import reference
+            from django.http import Http404
+            try:
+                lookup = reference(self.store_id)
+            except Http404:
+                await self.close()
+                return
+            pk = await Store.objects.filter(**lookup).values_list('pk', flat=True).afirst()
+            if not pk:
+                await self.close()
+                return
+            self.store_id = str(pk)
         from orders.staff import STAFF_STATES
         self.staff_only = getattr(user, 'role', None) in STAFF_STATES
         if self.staff_only and (self.order_id or not user.employed_store_id or
@@ -19,7 +33,15 @@ class OrderConsumer(AsyncWebsocketConsumer):
                 await self.close(code=4001)
                 return
             from orders.models import Order
-            if not await Order.objects.filter(pk=self.order_id, customer_id=user.pk).aexists():
+            from django.http import Http404
+            from config.references import reference
+            try:
+                match = reference(self.order_id)
+            except Http404:
+                await self.close()
+                return
+            self.order_id = await Order.objects.filter(customer_id=user.pk, **match).values_list('pk', flat=True).afirst()
+            if not self.order_id:
                 await self.close()
                 return
             self.room_group_name = f'order_{self.order_id}'

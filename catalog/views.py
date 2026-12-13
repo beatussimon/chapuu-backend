@@ -1,3 +1,4 @@
+from config.references import PublicLookupMixin, reference
 from django.db import transaction
 from rest_framework import viewsets, permissions, status
 from django.db.models import Case, F, Q, When
@@ -25,7 +26,6 @@ class IsSellerOrAdminForWrite(permissions.BasePermission):
 
 from catalog.menu import public_menu, public_products
 
-from config.references import PublicLookupMixin, reference
 
 
 class ProductViewSet(PublicLookupMixin, viewsets.ModelViewSet):
@@ -232,7 +232,7 @@ class ProductViewSet(PublicLookupMixin, viewsets.ModelViewSet):
         serializer = self.get_serializer(recommendations, many=True)
         return Response(serializer.data)
 
-class CategoryViewSet(viewsets.ModelViewSet):
+class CategoryViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     """
     CRUD view for sellers and admins to manage categories, read-only for customers.
     """
@@ -283,7 +283,7 @@ class CategoryViewSet(viewsets.ModelViewSet):
         headers = self.get_success_headers(serializer.data)
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
-class InventoryStockViewSet(viewsets.ModelViewSet):
+class InventoryStockViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     """
     CRUD view for sellers to manage inventory levels.
     """
@@ -341,7 +341,7 @@ class InventoryStockViewSet(viewsets.ModelViewSet):
         except (ValueError, TypeError, InvalidOperation):
             return Response({"error": "Invalid adjustment amount"}, status=status.HTTP_400_BAD_REQUEST)
 
-class IngredientViewSet(viewsets.ModelViewSet):
+class IngredientViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     serializer_class = IngredientSerializer
     permission_classes = [permissions.IsAuthenticated]
     pagination_class = None
@@ -360,7 +360,7 @@ class IngredientViewSet(viewsets.ModelViewSet):
             return rows.filter(store=user.employed_store)
         return Ingredient.objects.none()
 
-class RecipeIngredientViewSet(viewsets.ModelViewSet):
+class RecipeIngredientViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     serializer_class = RecipeIngredientSerializer
     permission_classes = [permissions.IsAuthenticated]
     pagination_class = None

@@ -1,3 +1,4 @@
+from config.references import PublicLookupMixin, reference
 from datetime import timedelta
 from decimal import Decimal
 
@@ -46,14 +47,16 @@ def manager(user, store):
         raise PermissionDenied()
 
 
-class ReservationViewSet(viewsets.ReadOnlyModelViewSet):
+
+
+class ReservationViewSet(PublicLookupMixin, viewsets.ReadOnlyModelViewSet):
     serializer_class = ReservationSerializer
     permission_classes = [permissions.IsAuthenticated]
     pagination_class = StandardPagination
 
     def get_queryset(self):
         user = self.request.user
-        qs = Reservation.objects.defer('proof').select_related('store__owner','table','customer','session','linked_order','settlement')
+        qs = Reservation.objects.defer('proof').select_related('store__owner','table','customer','session','linked_order','settlement__order')
         if user.role == 'SELLER':
             qs = qs.filter(store__in=managed(user))
         elif user.role == 'CUSTOMER':
@@ -77,8 +80,7 @@ class ReservationViewSet(viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=['get','put'])
     def policy(self, request):
-        pk = serializers.IntegerField().run_validation(request.query_params.get('store'))
-        store = get_object_or_404(Store, pk=pk, store_type='RESTAURANT', is_active=True, billing_paused=False)
+        store = get_object_or_404(Store, **reference(request.query_params.get('store')), store_type='RESTAURANT', is_active=True, billing_paused=False)
         numbers = StorePaymentMethod.payment_numbers(store.pk)
         if request.user.role != 'CUSTOMER':
             manager(request.user, store)
@@ -90,7 +92,7 @@ class ReservationViewSet(viewsets.ReadOnlyModelViewSet):
                     'Add a payment number under Payment Methods before enabling reservations.')
             BookingPolicy.objects.update_or_create(store=store, defaults=form.validated_data)
         policy = BookingPolicy.objects.filter(store=store).first()
-        return Response(dict(name=store.name, is_business=store.owner.is_business, hours=store.working_hours, payment_numbers=numbers,
+        return Response(dict(id=store.pk, public_id=str(store.public_id), handle=store.handle, name=store.name, is_business=store.owner.is_business, hours=store.working_hours, payment_numbers=numbers,
                              tables=store.tables.filter(is_active=True).count(),
                              policy=Policy(policy).data if policy else None))
 
@@ -280,7 +282,7 @@ class ReservationViewSet(viewsets.ReadOnlyModelViewSet):
         return Response({'session_id':session.pk})
 
 
-class TableSessionViewSet(viewsets.ReadOnlyModelViewSet):
+class TableSessionViewSet(PublicLookupMixin, viewsets.ReadOnlyModelViewSet):
     serializer_class=TableSessionSerializer
     permission_classes=[permissions.IsAuthenticated]
     pagination_class=None

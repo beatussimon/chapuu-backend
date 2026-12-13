@@ -1,9 +1,11 @@
+import uuid
 from django.db import models
 from django.conf import settings
 from stores.models import Store
 from django.core.validators import MinValueValidator, MaxValueValidator
 
 class StoreReview(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name='reviews')
     customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='reviews')
     # Keep the original one-to-one link intact for historical store reviews.

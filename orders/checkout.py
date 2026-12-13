@@ -64,7 +64,7 @@ def create_once(view, request, key):
             order_id = record.order_id
         else:
             context = view.get_serializer_context()
-            context["checkout_id_only"] = request.query_params.get("confirmation") == "id"
+            context["checkout_id_only"] = request.query_params.get("confirmation") in ("id", "uuid")
             serializer = view.get_serializer(data=request.data, context=context)
             serializer.is_valid(raise_exception=True)
             view.perform_create(serializer)
@@ -73,6 +73,10 @@ def create_once(view, request, key):
             linked = CheckoutRequest.objects.filter(pk=record.pk, order__isnull=True).update(order_id=order_id)
             if linked != 1:
                 raise RuntimeError('Checkout claim was not linked to the new order.')
+    if request.query_params.get('confirmation') == 'uuid':
+        if not fresh:
+            order = record.order
+        return Response({'id': str(order.public_id), 'code': order.code}, status=201 if fresh else 200)
     if request.query_params.get('confirmation') == 'id':
         return Response({'id': order_id}, status=201 if fresh else 200)
     if not fresh:

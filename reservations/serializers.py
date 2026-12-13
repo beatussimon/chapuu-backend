@@ -2,6 +2,8 @@ from rest_framework import serializers
 from reservations.models import Reservation, TableSession
 
 class ReservationOrderSerializer(serializers.Serializer):
+    public_id = serializers.UUIDField(read_only=True)
+    code = serializers.CharField(read_only=True)
     id = serializers.IntegerField(read_only=True)
     state = serializers.CharField(read_only=True)
     total_amount = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
@@ -21,6 +23,9 @@ class ReservationOrderSerializer(serializers.Serializer):
         ]
 
 class ReservationSerializer(serializers.ModelSerializer):
+    store_handle = serializers.CharField(source='store.handle', read_only=True)
+    store_public_id = serializers.UUIDField(source='store.public_id', read_only=True)
+    receipt_public_id = serializers.UUIDField(source='settlement.order.public_id', read_only=True, default=None)
     store_name = serializers.CharField(source='store.name', read_only=True)
     store_is_business = serializers.BooleanField(source='store.owner.is_business', read_only=True)
     customer_name = serializers.CharField(source='customer.username', read_only=True)
@@ -52,7 +57,7 @@ class ReservationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Reservation
         fields = [
-            'id', 'store', 'store_name', 'store_is_business', 'customer', 'customer_name', 'table', 'table_number',
+            'id', 'public_id', 'store_public_id', 'store_handle', 'receipt_public_id', 'store', 'store_name', 'store_is_business', 'customer', 'customer_name', 'table', 'table_number',
             'reservation_time', 'duration_minutes', 'guest_count', 
             'status', 'deposit_amount', 'created_at', 'session_id', 'session_started_at', 'can_modify',
             'receipt_order', 'linked_order', 'payment_numbers', 'reference', 'verified_at', 'outcome',
@@ -105,7 +110,7 @@ class TableSessionSerializer(serializers.ModelSerializer):
     class Meta:
         model = TableSession
         fields = [
-            'id', 'store', 'table', 'table_number', 'reservation', 
+            'id', 'public_id', 'store', 'table', 'table_number', 'reservation',
             'is_active', 'started_at', 'ended_at'
         ]
         read_only_fields = ['store', 'table', 'reservation', 'started_at']

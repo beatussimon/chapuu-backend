@@ -163,7 +163,7 @@ class CheckoutReplayTests(TestCase):
         self.assertEqual(self.submit(2).status_code, 409)
         self.assertEqual(Order.objects.count(), 1)
         self.assertEqual(Payment.objects.count(), 1)
-        self.assertEqual(initial.data['payment_receipt'], f"/api/orders/{initial.data['id']}/proof/")
+        self.assertEqual(initial.data['payment_receipt'], f"/api/orders/{initial.data['public_id']}/proof/")
 
     def test_failed_validation_does_not_reserve_key(self):
         self.assertEqual(self.submit(0).status_code, 400)

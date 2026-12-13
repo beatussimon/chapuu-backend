@@ -1,3 +1,4 @@
+from config.references import PublicLookupMixin, reference
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -22,7 +23,7 @@ class IsSellerOrAdmin(permissions.BasePermission):
     def has_permission(self, request, view):
         return request.user and request.user.is_authenticated and (request.user.role in ['SELLER', 'ADMIN', 'SUPERUSER'] or request.user.is_superuser)
 
-class CommissionLedgerEntryViewSet(viewsets.ReadOnlyModelViewSet):
+class CommissionLedgerEntryViewSet(PublicLookupMixin, viewsets.ReadOnlyModelViewSet):
     serializer_class = CommissionLedgerEntrySerializer
     permission_classes = [IsSellerOrAdmin]
     pagination_class = SmallPagination
@@ -30,10 +31,10 @@ class CommissionLedgerEntryViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser:
-            return CommissionLedgerEntry.objects.select_related('store__owner')
-        return CommissionLedgerEntry.objects.select_related('store__owner').filter(store__owner=user)
+            return CommissionLedgerEntry.objects.select_related('store__owner', 'order')
+        return CommissionLedgerEntry.objects.select_related('store__owner', 'order').filter(store__owner=user)
 
-class MonthlyInvoiceViewSet(viewsets.ReadOnlyModelViewSet):
+class MonthlyInvoiceViewSet(PublicLookupMixin, viewsets.ReadOnlyModelViewSet):
     serializer_class = MonthlyInvoiceSerializer
     permission_classes = [IsSellerOrAdmin]
     pagination_class = SmallPagination
@@ -77,7 +78,7 @@ class MonthlyInvoiceViewSet(viewsets.ReadOnlyModelViewSet):
             'days_remaining': days_remaining,
         })
 
-class CommissionPaymentViewSet(viewsets.ModelViewSet):
+class CommissionPaymentViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     serializer_class = CommissionPaymentSerializer
     permission_classes = [IsSellerOrAdmin]
     pagination_class = SmallPagination
@@ -132,7 +133,7 @@ class CommissionPaymentViewSet(viewsets.ModelViewSet):
 
         return Response({"status": f"Payment {payment.status.lower()}", "payment_status": payment.status})
 
-class PlatformPaymentMethodViewSet(viewsets.ModelViewSet):
+class PlatformPaymentMethodViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     serializer_class = PlatformPaymentMethodSerializer
     queryset = PlatformPaymentMethod.objects.select_related('global_payment_method').order_by('global_payment_method__name','pk')
     pagination_class = None

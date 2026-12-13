@@ -70,7 +70,7 @@ def locations(request):
         request.query_params.get('days', 30)
     )
     rows = list(stores.order_by('name', 'pk').values(
-        'id', 'name', 'location', 'is_open', 'store_type', 'is_active', 'billing_paused',
+        'id', 'public_id', 'handle', 'name', 'location', 'is_open', 'store_type', 'is_active', 'billing_paused',
         is_business=F('owner__is_business'),
     ))
     ids = [row['id'] for row in rows]
@@ -103,11 +103,12 @@ def branch(request, pk):
     write = request.method == 'POST'
     actor = User.objects.select_for_update().get(pk=request.user.pk) if write else request.user
     owner, stores = scope(actor)
-    store = get_object_or_404(stores.select_for_update() if write else stores, pk=pk)
+    from config.references import reference
+    store = get_object_or_404(stores.select_for_update() if write else stores, **reference(pk))
     team = User.objects.filter(employed_store=store, role__in=STAFF_ROLES).order_by('username')
     if not write:
         return Response(list(team.values(
-            'id', 'username', 'role', 'is_active', 'branch_admin_for',
+            'id', 'public_id', 'username', 'role', 'is_active', 'branch_admin_for',
         )))
     if not store.is_active or store.billing_paused:
         raise PermissionDenied('This location is unavailable.')

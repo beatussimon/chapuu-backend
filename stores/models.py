@@ -1,9 +1,14 @@
+import uuid
+from django.db import transaction
 from django.db import models
 from django.core.validators import MaxValueValidator
 from django.conf import settings
 from config.image_utils import compress_image
 
 class Store(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    handle = models.SlugField(max_length=48, editable=False, db_index=False, default='')
+
     class StoreType(models.TextChoices):
         RESTAURANT = 'RESTAURANT', 'Restaurant'
         SHOP = 'SHOP', 'Shop'
@@ -46,12 +51,25 @@ class Store(models.Model):
                     self.image = compressed
             except Exception:
                 pass
-        super().save(*args, **kwargs)
+        if not self._state.adding:
+            return super().save(*args, **kwargs)
+        from stores.handles import claim
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            self.handle = claim(self)
+            Store.objects.filter(pk=self.pk).update(handle=self.handle)
+
 
     def __str__(self):
         return f"{self.name} ({self.store_type})"
 
+class StoreHandle(models.Model):
+    handle = models.SlugField(max_length=48, primary_key=True)
+    store = models.ForeignKey(Store, null=True, on_delete=models.SET_NULL, related_name='handles')
+
+
 class GlobalPaymentMethod(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     name = models.CharField(max_length=100, unique=True, help_text="e.g. M-Pesa, Cash, Bank Transfer")
     logo = models.ImageField(upload_to='global_payment_methods/', null=True, blank=True, help_text="Official provider logo")
     requires_account_details = models.BooleanField(default=True, help_text="If True, sellers must provide Account Name and Number")
@@ -71,6 +89,7 @@ class GlobalPaymentMethod(models.Model):
         return self.name
 
 class StorePaymentMethod(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     @classmethod
     def transfer_methods(cls, store_id):
         from django.db.models.functions import Trim
@@ -136,6 +155,7 @@ class KitchenSettings(models.Model):
         return f"Kitchen Settings for {self.store.name}"
 
 class Table(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name='tables')
     number = models.CharField(max_length=10)
     capacity = models.PositiveIntegerField(default=2)
@@ -145,6 +165,7 @@ class Table(models.Model):
         return f"Table {self.number} at {self.store.name}"
 
 class Advertisement(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     store = models.ForeignKey(Store, on_delete=models.CASCADE, null=True, blank=True, related_name='ads', help_text="Null means global admin ad.")
     title = models.CharField(max_length=255)
     media = models.FileField(upload_to='ads/', help_text="Image or Video for the TV dashboard")
@@ -155,6 +176,7 @@ class Advertisement(models.Model):
         return f"Ad: {self.title} (Store: {self.store.name if self.store else 'GLOBAL'})"
 
 class CurrencyConfig(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     """
     Stores available currencies and their exchange rates relative to
     the base currency (TZS). To add a new currency, just insert a row.
@@ -190,6 +212,7 @@ class CurrencyConfig(models.Model):
         return base_amount / to_rate
 
 class Notice(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     title = models.CharField(max_length=255)
     message = models.TextField()
     store = models.ForeignKey(Store, on_delete=models.CASCADE, null=True, blank=True, related_name='notices', help_text="If null, it's a global notice.")
@@ -232,6 +255,7 @@ class SystemSupportConfig(models.Model):
         return obj
 
 class StoreGalleryImage(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name='gallery_images')
     image = models.ImageField(upload_to='store_galleries/')
     caption = models.CharField(max_length=255, blank=True, null=True, help_text="Short description of the photo")
@@ -253,6 +277,7 @@ class StoreGalleryImage(models.Model):
 
 
 class SellerApplication(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     class Status(models.TextChoices):
         AWAITING_SIGNATURE = 'AWAITING_SIGNATURE', 'Awaiting Signature'
         PENDING_REVIEW = 'PENDING_REVIEW', 'Pending Review'
@@ -310,6 +335,7 @@ class SellerApplication(models.Model):
 
 
 class ApplicationDocument(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     application = models.ForeignKey(SellerApplication, on_delete=models.CASCADE, related_name='venue_photos')
     image = models.ImageField(upload_to='applications/venue_photos/')
     caption = models.CharField(max_length=100, blank=True, default='')

@@ -22,7 +22,11 @@ def order_error(exc):
     return "Unable to update this order. Refresh and check its current status."
 
 
-class OrderViewSet(viewsets.ModelViewSet):
+from config.references import PublicLookupMixin, reference
+from orders.codes import code_filter
+
+
+class OrderViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     """
     API endpoint for managing orders.
     Customers can place orders and view their history.
@@ -78,6 +82,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         user = self.request.user
         store_id = self.request.query_params.get('store', None)
         
+        lookup = code_filter(self.request.query_params.get('search', '')) if self.action == 'list' else None
         sales = self.action == 'list' and self.request.query_params.get('pos_sales') == 'true'
         if sales and (not user.is_authenticated or
                       user.role not in ('SELLER', 'ACCOUNTANT', 'ADMIN', 'SUPERUSER') and not user.is_superuser):
@@ -102,7 +107,7 @@ class OrderViewSet(viewsets.ModelViewSet):
             if self.action == 'list' and (self.request.query_params.get('is_locked') != 'true'
                                           or sales or self.request.query_params.get('history') == 'true'):
                 return Order.objects.none()
-            return Order.objects.select_related('customer', 'store__owner').filter(
+            return Order.objects.select_related('customer', 'store__owner').filter(**(lookup or {})).filter(
                 Q(is_locked=True) | Q(delivery_code_attempts__gt=0)
             ).order_by('-created_at', '-pk')
         elif user.role == 'SELLER':
@@ -117,7 +122,7 @@ class OrderViewSet(viewsets.ModelViewSet):
                 queryset = queryset.filter(store_id=store_id)
             if self.request.query_params.get('history') == 'true':
                 return queryset.none()
-            return queryset.select_related('store__owner', 'table', 'reservation').prefetch_related(
+            return queryset.filter(**(lookup or {})).select_related('store__owner', 'table', 'reservation').prefetch_related(
                 'items__product'
             ).order_by('created_at', 'pk')
         else:
@@ -166,7 +171,9 @@ class OrderViewSet(viewsets.ModelViewSet):
                     raise ValidationError('Invalid date range or time zone.')
 
         search = self.request.query_params.get('search')
-        if search:
+        if lookup:
+            queryset = queryset.filter(**lookup)
+        elif search:
             from django.db.models import Q
             query = Q(store__name__icontains=search) | Q(customer__username__icontains=search) | Q(customer__first_name__icontains=search) | Q(customer__last_name__icontains=search)
             if sales:
@@ -525,13 +532,13 @@ class OrderViewSet(viewsets.ModelViewSet):
         OrderStateMachine.emit_update(order)
         return Response({"status": "Order unlocked and verification attempts reset."})
 
-    @action(detail=True, methods=['post'], url_path=r'items/(?P<item_id>\d+)/ready', permission_classes=[permissions.IsAuthenticated])
+    @action(detail=True, methods=['post'], url_path=r'items/(?P<item_id>[a-fA-F0-9-]{1,36})/ready', permission_classes=[permissions.IsAuthenticated])
     def mark_item_ready(self, request, pk=None, item_id=None):
         order = self.get_object()
         if request.user.role not in ['SELLER', 'ADMIN', 'SUPERUSER', 'CHEF'] and not request.user.is_superuser:
             return Response({"error": "Permission denied"}, status=status.HTTP_403_FORBIDDEN)
         try:
-            item = order.items.get(id=item_id)
+            item = order.items.get(**reference(item_id))
             item.is_ready = True
             item.save(update_fields=['is_ready'])
             if not order.items.filter(is_ready=False).exists():
@@ -706,7 +713,7 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         for oid in order_ids:
             try:
-                order = self.get_queryset().get(pk=oid)
+                order = self.get_queryset().get(**reference(oid))
                 if order.state == new_state:
                     processed_ids.append(oid)
                     continue

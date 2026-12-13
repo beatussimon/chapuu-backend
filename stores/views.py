@@ -1,3 +1,4 @@
+from config.references import PublicLookupMixin, reference
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -29,7 +30,7 @@ class IsSuperUserOrReadOnly(permissions.BasePermission):
             return True
         return request.user.is_authenticated and (request.user.role == 'SUPERUSER' or request.user.is_superuser)
 
-class GlobalPaymentMethodViewSet(viewsets.ModelViewSet):
+class GlobalPaymentMethodViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     queryset = GlobalPaymentMethod.objects.all()
     serializer_class = GlobalPaymentMethodSerializer
     permission_classes = [IsSuperUserOrReadOnly]
@@ -55,7 +56,7 @@ class IsSellerOrAdminForWriteStore(permissions.BasePermission):
             return True
         return request.user.is_authenticated and (request.user.role in ['SELLER', 'ADMIN', 'SUPERUSER'] or request.user.is_superuser)
 
-class StorePaymentMethodViewSet(viewsets.ModelViewSet):
+class StorePaymentMethodViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     serializer_class = StorePaymentMethodSerializer
     permission_classes = [IsSellerOrAdminForWriteStore]
     pagination_class = None
@@ -96,7 +97,7 @@ class StorePaymentMethodViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("You can only delete payment methods for your own store.")
         instance.delete()
 
-class StoreGalleryImageViewSet(viewsets.ModelViewSet):
+class StoreGalleryImageViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     serializer_class = StoreGalleryImageSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     pagination_class = None
@@ -140,7 +141,7 @@ class StoreGalleryImageViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("You can only delete gallery images for your own store.")
         instance.delete()
 
-class NoticeViewSet(viewsets.ModelViewSet):
+class NoticeViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     serializer_class = NoticeSerializer
     permission_classes = [permissions.IsAuthenticated]
     pagination_class = StandardPagination
@@ -213,18 +214,20 @@ class NoticeViewSet(viewsets.ModelViewSet):
             live = list(user.orders.exclude(state__in=[
                 Order.State.COMPLETED, Order.State.CANCELLED, Order.State.EXPIRED, Order.State.REFUNDED,
             ]).order_by('-id').values(
-                'id', 'state', 'fulfillment_mode', 'scheduled_time', store_name=F('store__name'),
+                'id', 'public_id', 'state', 'fulfillment_mode', 'scheduled_time', _ordered_at=F('created_at'), store_name=F('store__name'),
                 store_is_business=F('store__owner__is_business'),
             )[:7])
+        from orders.codes import identify
         return Response({
             'has_live_order': bool(live),
-            'live_orders': live[:6],
+            'live_orders': [identify(row) for row in live[:6]],
             'more_live_orders': len(live) > 6,
             'notices': notices.values('id', 'title', 'message', 'created_at')[:50],
-            'events': events.order_by('-id').values(
+            'events': [identify(row, 'order_') for row in events.order_by('-id').values(
                 'id', 'order_id', 'new_state', 'created_at', 'order__store__name', 'order__fulfillment_mode', 'own_action',
                 store_is_business=F('order__store__owner__is_business'),
-            )[:30],
+                order_public_id=F('order__public_id'), _ordered_at=F('order__created_at'),
+            )[:30]],
         })
 
     def perform_create(self, serializer):
@@ -253,7 +256,7 @@ class NoticeViewSet(viewsets.ModelViewSet):
         self.signal_change(request.user.pk)
         return Response({"status": "Notice marked as read"})
 
-class CurrencyConfigViewSet(viewsets.ReadOnlyModelViewSet):
+class CurrencyConfigViewSet(PublicLookupMixin, viewsets.ReadOnlyModelViewSet):
     """Public read-only endpoint for active currencies and exchange rates."""
     queryset = CurrencyConfig.objects.filter(is_active=True)
     serializer_class = CurrencyConfigSerializer
@@ -265,7 +268,7 @@ class CurrencyConfigViewSet(viewsets.ReadOnlyModelViewSet):
         from .regional_rates import regional_rates
         return Response(regional_rates())
 
-class TableViewSet(viewsets.ModelViewSet):
+class TableViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     """CRUD for tables. Read-only for customers, full CRUD for sellers/admins."""
     serializer_class = TableSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
@@ -307,7 +310,7 @@ class TableViewSet(viewsets.ModelViewSet):
         instance.delete()
 
 
-class AdvertisementViewSet(viewsets.ModelViewSet):
+class AdvertisementViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     queryset = Advertisement.objects.filter(is_active=True)
     serializer_class = AdvertisementSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
@@ -362,7 +365,18 @@ class AdvertisementViewSet(viewsets.ModelViewSet):
         return queryset
 
 
-class StoreViewSet(viewsets.ModelViewSet):
+
+
+class StoreViewSet(PublicLookupMixin, viewsets.ModelViewSet):
+    def get_object(self):
+        key = self.kwargs.get('pk', '')
+        if not key.startswith('@'):
+            return super().get_object()
+        from django.shortcuts import get_object_or_404
+        instance = get_object_or_404(self.filter_queryset(self.get_queryset()), handles__handle=key[1:].lower())
+        self.check_object_permissions(self.request, instance)
+        return instance
+
     queryset = Store.objects.select_related('owner').prefetch_related(
         'payment_methods__global_payment_method', 'kitchen_settings', 'gallery_images'
     )
@@ -531,6 +545,7 @@ class StoreViewSet(viewsets.ModelViewSet):
         owner = User.objects.select_for_update().get(pk=serializer.validated_data['owner'].pk)
         if not owner.is_business and Store.objects.filter(owner=owner).exists():
             raise ValidationError({'owner': 'Upgrade this seller to Business before adding locations.'})
+        serializer.validated_data.pop('handle', None)
         store = serializer.save(owner=owner, **location_fields(owner, serializer.validated_data['name']))
         KitchenSettings.objects.get_or_create(store=store)
 
@@ -575,6 +590,12 @@ class StoreViewSet(viewsets.ModelViewSet):
                         raise ValidationError({'name': 'This name would be too long for a branch.'})
                     child.name = title
                     child.save(update_fields=['name'])
+        requested = serializer.validated_data.pop('handle', None)
+        if requested and requested != store.handle:
+            from stores.handles import claim
+            if user.pk != store.owner_id:
+                raise PermissionDenied('Only the owner can change a store link.')
+            fields['handle'] = claim(store, requested)
         serializer.save(**fields)
 
     def perform_destroy(self, instance):
@@ -652,7 +673,7 @@ class StoreViewSet(viewsets.ModelViewSet):
             form.save()
             return Response(form.data, status=201)
 
-        tables = store.tables.all().values('id', 'number', 'capacity', 'is_active')
+        tables = store.tables.all().values('id', 'public_id', 'number', 'capacity', 'is_active')
         return Response(tables)
 
     @action(detail=True, methods=['get'])
@@ -801,7 +822,7 @@ class SystemSupportConfigViewSet(viewsets.ViewSet):
         serializer.save()
         return Response(serializer.data)
 
-class SellerApplicationViewSet(viewsets.ModelViewSet):
+class SellerApplicationViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
@@ -1010,7 +1031,7 @@ class SellerApplicationViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("You can only delete photos for your own submissions.")
             
         try:
-            doc = ApplicationDocument.objects.get(id=photo_id, application=app)
+            doc = ApplicationDocument.objects.get(**reference(photo_id), application=app)
             doc.delete()
             return Response({"status": "deleted"}, status=204)
         except ApplicationDocument.DoesNotExist:

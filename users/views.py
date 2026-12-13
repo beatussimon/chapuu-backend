@@ -1,3 +1,4 @@
+from config.references import PublicLookupMixin, reference
 from rest_framework import viewsets, permissions, generics, status, views
 from rest_framework.response import Response
 from rest_framework.decorators import action
@@ -22,7 +23,7 @@ class IsSeller(permissions.BasePermission):
     def has_permission(self, request, view):
         return bool(request.user and request.user.is_authenticated and request.user.role == 'SELLER')
 
-class StaffManagementViewSet(viewsets.ModelViewSet):
+class StaffManagementViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     """
     ViewSet for Sellers to manage their store staff.
     """
@@ -86,7 +87,7 @@ class StaffManagementViewSet(viewsets.ModelViewSet):
         staff.save()
         return Response({"status": "Password reset successfully."})
 
-class UserViewSet(viewsets.ModelViewSet):
+class UserViewSet(PublicLookupMixin, viewsets.ModelViewSet):
     """
     CRUD for users. Restricted strictly to ADMINs.
     """
