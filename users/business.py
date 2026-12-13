@@ -48,6 +48,8 @@ def order_report(rows, start, end, days):
     stores = {row['id']: row for row in rows}
     for row in rows:
         row.update(orders=0, completed=0, sales=0)
+        if len(stores) > 1:
+            row['trend'] = {}
 
     # Keep zero-order intervals on the time axis, including quiet dates at either end.
     point = start.replace(minute=0, second=0, microsecond=0)
@@ -74,12 +76,16 @@ def order_report(rows, start, end, days):
         row = stores[group['store_id']]
         bucket = series[group['bucket']]
         counts[group['state']] += group['count']
-        row['orders'] += group['count']
-        bucket['orders'] += group['count']
+        # Branch series share the overall time axis. Omit inactive buckets to keep
+        # the response proportional to activity, even for many locations.
+        targets = [row, bucket]
+        if len(stores) > 1:
+            targets.append(row['trend'].setdefault(bucket['at'], {'orders': 0, 'sales': 0}))
+        for target in targets:
+            target['orders'] += group['count']
+            target['sales'] += group['amount']  # Filtered to completed orders above.
         if group['state'] == Order.State.COMPLETED:
             row['completed'] += group['count']
-            row['sales'] += group['amount']
-            bucket['sales'] += group['amount']
     labels = dict(Order.State.choices)
     return {
         'interval': unit, 'trend': list(series.values()),

@@ -102,6 +102,32 @@ class BusinessTests(APITestCase):
         report = self.client.get('/api/business/', day).data
         self.assertEqual(report['statuses'], [{'state': 'COMPLETED', 'label': 'Completed', 'count': 1}])
         self.assertEqual(sum(p['orders'] for p in report['trend']), 1)
+        self.assertNotIn('trend', report['stores'][0])
+
+    def test_branch_curves_reconcile_to_scoped_totals(self):
+        for store, state, amount, day in [
+            (self.a, 'COMPLETED', 150, 1), (self.a, 'CANCELLED', 500, 1),
+            (self.b, 'COMPLETED', 230, 1), (self.b, 'COMPLETED', 120, 3),
+            (self.c, 'COMPLETED', 800, 3),
+        ]:
+            order = Order.objects.create(store=store, state=state, total_amount=amount)
+            Order.objects.filter(pk=order.pk).update(created_at=datetime.fromisoformat(f'2024-04-0{day}T07:00:00Z'))
+
+        for end, unit in [('2024-04-01', 'hour'), ('2024-04-03', 'day'), ('2024-12-31', 'month')]:
+            report = self.client.get('/api/business/', {'from': '2024-04-01', 'to': end}).json()
+            self.assertEqual(report['interval'], unit)
+            stores = report['stores']
+            self.assertEqual([s['name'] for s in stores], ['North', 'South'])
+            self.assertEqual(next(iter(stores[0]['trend'].values())), {'orders': 2, 'sales': 150})
+            for key in ('orders', 'sales'):
+                for point in report['trend']:
+                    combined = sum(s['trend'].get(point['at'], {}).get(key, 0) for s in stores)
+                    self.assertEqual(combined, point[key])
+                for store in stores:
+                    self.assertEqual(sum(p[key] for p in store['trend'].values()), store[key])
+            if unit == 'day':
+                self.assertTrue(all(report['trend'][1]['at'] not in s['trend'] for s in stores))
+                self.assertEqual(report['totals']['sales'], 500)
 
     def test_empty_periods_and_range_validation(self):
         for end, interval, size in [('2024-01-03', 'day', 3), ('2024-12-31', 'month', 12)]:
