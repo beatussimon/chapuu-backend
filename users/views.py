@@ -2,6 +2,7 @@ from rest_framework import viewsets, permissions, generics, status, views
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from users.serializers import UserSerializer, StaffSerializer
 from stores.models import Store
 from billing.live import team_changed
@@ -33,6 +34,10 @@ class StaffManagementViewSet(viewsets.ModelViewSet):
         ).order_by('pk')
         if user.role in ('ADMIN', 'SUPERUSER') or user.is_superuser:
             return staff
+        selected = self.request.query_params.get('store')
+        if selected is not None:
+            from .business import store_id
+            staff = staff.filter(employed_store_id=store_id(selected))
         return staff.filter(employed_store__owner=user)
 
     def perform_create(self, serializer):
@@ -102,6 +107,18 @@ class UserViewSet(viewsets.ModelViewSet):
                 Q(phone_number__icontains=search)
             )
         return queryset
+
+    @action(detail=True, methods=['post'], url_path='upgrade-business')
+    @transaction.atomic
+    def upgrade_business(self, request, pk=None):
+        # Restricted by IsAdminUser. Keep the seller role and all existing stores.
+        seller = User.objects.select_for_update().get(pk=self.get_object().pk)
+        if seller.role != 'SELLER' or not seller.is_active:
+            return Response({'detail': 'Select an active seller.'}, status=400)
+        if not seller.is_business:
+            seller.is_business = True
+            seller.save(update_fields=['is_business'])
+        return Response(self.get_serializer(seller).data)
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()

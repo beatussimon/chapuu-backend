@@ -1,0 +1,143 @@
+"""Business owners and delegated staff. All authority comes from current membership."""
+from datetime import timedelta
+
+from django.db import transaction
+from django.db.models import Count, Q, Sum
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import serializers
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+
+from billing.live import team_changed
+from orders.models import Order
+from stores.models import KitchenSettings, Store
+from .models import User
+from .serializers import StaffSerializer
+
+STAFF_ROLES = ('CHEF', 'DELIVERY', 'ACCOUNTANT')
+
+
+def store_id(value):
+    return serializers.IntegerField(min_value=1, max_value=2**63 - 1).run_validation(value)
+
+
+class NewLocation(serializers.ModelSerializer):
+    class Meta:
+        model = Store
+        fields = ('name', 'store_type', 'location', 'contact_phone')
+
+
+def scope(user):
+    if user.is_active and user.role == 'SELLER' and user.is_business:
+        return True, Store.objects.filter(owner=user)
+    if (user.is_active and user.role in STAFF_ROLES and user.branch_admin_for_id
+            and user.branch_admin_for_id == user.employed_store_id):
+        return False, Store.objects.filter(
+            pk=user.employed_store_id, is_active=True, billing_paused=False,
+            owner__role='SELLER', owner__is_active=True, owner__is_business=True,
+        )
+    raise PermissionDenied('Business ownership or a location assignment is required.')
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def locations(request):
+    owner, stores = scope(request.user)
+    if request.method == 'POST':
+        if not owner:
+            raise PermissionDenied()
+        form = NewLocation(data=request.data)
+        form.is_valid(raise_exception=True)
+        with transaction.atomic():
+            seller = get_object_or_404(
+                User.objects.select_for_update(), pk=request.user.pk,
+                role='SELLER', is_active=True, is_business=True,
+            )
+            if stores.filter(billing_paused=True).exists():
+                raise PermissionDenied('Settle outstanding billing before adding a location.')
+            if stores.filter(location__iexact=form.validated_data['location'],
+                             name__iexact=form.validated_data['name']).exists():
+                raise ValidationError({'name': 'This location already exists.'})
+            store = form.save(owner=seller, is_open=False)
+            KitchenSettings.objects.get_or_create(store=store)
+        return Response({'id': store.pk}, status=201)
+
+    days = serializers.ChoiceField(choices=[7, 30, 90]).run_validation(
+        request.query_params.get('days', 30)
+    )
+    rows = list(stores.order_by('name', 'pk').values(
+        'id', 'name', 'location', 'is_open', 'store_type', 'is_active', 'billing_paused',
+    ))
+    ids = [row['id'] for row in rows]
+    # Group independently to avoid multiplying sales by team size.
+    completed = Q(state='COMPLETED')
+    orders = Order.objects.filter(
+        store_id__in=ids, created_at__gte=timezone.now() - timedelta(days=days),
+    ).values('store_id').annotate(
+        orders=Count('pk'), completed=Count('pk', filter=completed),
+        sales=Sum('total_amount', filter=completed, default=0),
+    )
+    sales = {row.pop('store_id'): row for row in orders}
+    headcounts = dict(User.objects.filter(
+        employed_store_id__in=ids, is_active=True, role__in=STAFF_ROLES,
+    ).values('employed_store_id').annotate(size=Count('pk')).values_list('employed_store_id', 'size'))
+    for row in rows:
+        row.update(sales.get(row['id'], {'orders': 0, 'completed': 0, 'sales': 0}))
+        row['staff'] = headcounts.get(row['id'], 0)
+    totals = {key: sum(row[key] for row in rows) for key in ('orders', 'completed', 'sales', 'staff')}
+    return Response({'owner': owner, 'days': days, 'stores': rows, 'totals': totals})
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
+def branch(request, pk):
+    # Recheck assignments inside the write transaction, including revocations.
+    write = request.method == 'POST'
+    actor = User.objects.select_for_update().get(pk=request.user.pk) if write else request.user
+    owner, stores = scope(actor)
+    store = get_object_or_404(stores.select_for_update() if write else stores, pk=pk)
+    team = User.objects.filter(employed_store=store, role__in=STAFF_ROLES).order_by('username')
+    if not write:
+        return Response(list(team.values(
+            'id', 'username', 'role', 'is_active', 'branch_admin_for',
+        )))
+    if not store.is_active or store.billing_paused:
+        raise PermissionDenied('This location is unavailable.')
+    action = request.data.get('action')
+    if action in ('open', 'close'):
+        store.is_open = action == 'open'
+        store.save(update_fields=['is_open'])
+        return Response({'is_open': store.is_open})
+
+    if action == 'hire':
+        form = StaffSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        if form.validated_data.get('role') not in STAFF_ROLES:
+            raise ValidationError({'role': 'Choose a staff role.'})
+        form.save(employed_store=store, is_active=True)
+    elif action in ('grant', 'revoke', 'suspend', 'reactivate'):
+        if not owner and action != 'suspend':
+            raise PermissionDenied('Only the owner can grant, revoke or restore access.')
+        member = get_object_or_404(
+            team.select_for_update(), pk=store_id(request.data.get('member')),
+        )
+        if not owner and (member.pk == actor.pk or member.branch_admin_for_id):
+            raise PermissionDenied('Only the owner can manage other branch admins.')
+        if action in ('grant', 'revoke'):
+            if action == 'grant' and not member.is_active:
+                raise ValidationError({'member': 'Reactivate this person before assigning access.'})
+            member.branch_admin_for = store if action == 'grant' else None
+            member.save(update_fields=['branch_admin_for'])
+        else:
+            member.is_active = action == 'reactivate'
+            member.save(update_fields=['is_active'])
+    else:
+        raise ValidationError({'action': 'Choose a team or opening action.'})
+    # Existing access signals notify the affected member and owner on changes.
+    if action == 'hire':
+        team_changed(store.owner_id)
+    return Response(status=204)

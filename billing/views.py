@@ -48,19 +48,22 @@ class MonthlyInvoiceViewSet(viewsets.ReadOnlyModelViewSet):
     def current_month_preview(self, request):
         """Current month's accrued commission before invoice generation."""
         now = timezone.now()
-        store = Store.objects.filter(owner=request.user).first()
-        if not store:
+        stores = Store.objects.filter(owner=request.user)
+        if not stores.exists():
             return Response({
                 'month': now.strftime('%B %Y'),
+                'total_order_amount': 0.0,
                 'accrued_commission': 0.0,
                 'order_count': 0,
                 'days_remaining': 0
             })
         
         entries = CommissionLedgerEntry.objects.filter(
-            store=store, created_at__year=now.year, created_at__month=now.month
+            store__in=stores, created_at__year=now.year, created_at__month=now.month
         )
-        total_commission = entries.aggregate(total=Sum('commission_amount'))['total'] or Decimal('0.00')
+        totals = entries.aggregate(
+            orders=Count('pk'), commission=Sum('commission_amount'), gross=Sum('order_amount'),
+        )
         
         import calendar
         last_day = calendar.monthrange(now.year, now.month)[1]
@@ -68,8 +71,9 @@ class MonthlyInvoiceViewSet(viewsets.ReadOnlyModelViewSet):
 
         return Response({
             'month': now.strftime('%B %Y'),
-            'accrued_commission': float(total_commission),
-            'order_count': entries.count(),
+            'total_order_amount': float(totals['gross'] or 0),
+            'accrued_commission': float(totals['commission'] or 0),
+            'order_count': totals['orders'],
             'days_remaining': days_remaining,
         })
 

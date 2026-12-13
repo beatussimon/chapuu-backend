@@ -13,6 +13,12 @@ class User(AbstractUser):
         ACCOUNTANT = 'ACCOUNTANT', 'Accountant'
     
     role = models.CharField(max_length=20, choices=Role.choices, default=Role.CUSTOMER)
+    # Business is an entitlement on the owner account, independent of platform roles.
+    is_business = models.BooleanField(default=False, editable=False)
+    branch_admin_for = models.ForeignKey(
+        'stores.Store', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='+', editable=False,
+    )
     phone_number = models.CharField(max_length=20, blank=True, null=True)
     loyalty_points = models.PositiveIntegerField(default=0)
     
@@ -50,6 +56,13 @@ class User(AbstractUser):
                 except Exception:
                     pass
 
+        if self.branch_admin_for_id and (
+            not self.is_active or self.employed_store_id != self.branch_admin_for_id
+            or self.role not in (self.Role.ACCOUNTANT, self.Role.CHEF, self.Role.DELIVERY)
+        ):
+            self.branch_admin_for_id = None
+            if kwargs.get('update_fields') is not None:
+                kwargs['update_fields'] = set(kwargs['update_fields']) | {'branch_admin_for'}
         super().save(*args, **kwargs)
 
     def __str__(self):

@@ -3,7 +3,7 @@ from django.db.models.signals import pre_save, post_save, post_delete
 from django.dispatch import receiver
 from .models import User
 
-ACCESS_FIELDS = ('role', 'employed_store_id', 'is_active', 'is_superuser')
+ACCESS_FIELDS = ('role', 'employed_store_id', 'is_active', 'is_superuser', 'is_business', 'branch_admin_for_id')
 
 
 def publish_access(user_id, *, revoked=False, stores=()):
@@ -22,7 +22,7 @@ def remember_access(sender, instance, raw, update_fields, **kwargs):
     instance._previous_access = None
     if raw or instance._state.adding:
         return
-    if update_fields and not set(update_fields).intersection((*ACCESS_FIELDS, 'employed_store')):
+    if update_fields and not set(update_fields).intersection((*ACCESS_FIELDS, 'employed_store', 'branch_admin_for')):
         return
     instance._previous_access = sender.objects.filter(pk=instance.pk).values_list(*ACCESS_FIELDS).first()
 
