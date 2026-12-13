@@ -96,6 +96,7 @@ class OrderSerializer(serializers.ModelSerializer):
     reviewed_products = serializers.SerializerMethodField()
     has_review = serializers.SerializerMethodField()
     review_details = serializers.SerializerMethodField()
+    feedback = serializers.SerializerMethodField()
     store_name = serializers.CharField(source='store.name', read_only=True)
     store_image = serializers.ImageField(source='store.image', read_only=True)
     store_phone = serializers.CharField(source='store.contact_phone', read_only=True)
@@ -110,7 +111,7 @@ class OrderSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'settlement', 'store', 'store_name', 'store_image', 'store_phone', 'store_latitude', 'store_longitude', 'store_location', 'store_directions', 'customer', 'customer_name', 'customer_display_name', 'customer_contact', 'table', 'table_number', 'reservation', 'reservation_time', 'reservation_status', 'reservation_guest_count', 'state',
             'fulfillment_mode', 'customer_phone', 'delivery_location', 'delivery_latitude', 'delivery_longitude', 'delivery_directions', 'total_amount', 'discount_amount', 'pos_custom_items', 'delivery_fee', 'delivery_fee_status', 'created_at',
-            'updated_at', 'scheduled_time', 'is_instant_payment', 'items', 'payment_message', 'payment_receipt', 'has_review', 'review_details', 'reviewed_products',
+            'updated_at', 'scheduled_time', 'is_instant_payment', 'items', 'payment_message', 'payment_receipt', 'has_review', 'review_details', 'reviewed_products', 'feedback',
             'delivery_code', 'delivery_code_attempts', 'is_locked', 'is_suspicious', 'prep_time_option', 'scheduled_start_time',
             'reschedule_requested_time', 'reschedule_requested_start_time', 'reschedule_status', 'reschedule_rejection_reason', 'reschedule_count', 'reschedule_request_count', 'reschedule_requests'
         ]
@@ -186,13 +187,28 @@ class OrderSerializer(serializers.ModelSerializer):
             return obj.reservation.guest_count
         return None
 
+    @staticmethod
+    def review_data(review):
+        return {
+            'id': review.pk,
+            'product': review.product_id,
+            'rating': review.rating,
+            'comment': review.comment,
+            'created_at': review.created_at,
+        }
+
+    def get_feedback(self, obj):
+        request = self.context.get('request')
+        if not request or not request.user.is_authenticated or obj.customer_id != request.user.pk:
+            return []
+        reviews = list(obj.item_reviews.all()) if obj.state == 'COMPLETED' else []
+        if hasattr(obj, 'review'):
+            reviews.append(obj.review)
+        return [self.review_data(review) for review in reviews if review.customer_id == obj.customer_id]
+
     def get_review_details(self, obj):
         if hasattr(obj, 'review'):
-            return {
-                'rating': obj.review.rating,
-                'comment': obj.review.comment,
-                'created_at': obj.review.created_at
-            }
+            return self.review_data(obj.review)
         return None
 
     def validate_payment_receipt(self, value):

@@ -40,11 +40,48 @@ class StoreReviewSerializerTestCase(TestCase):
             self.assertEqual(created.status_code, 201, created.data)
             self.assertEqual(client.post('/api/reviews/', payload).status_code, 400)
         self.assertEqual(order.item_reviews.count(), 2)
+        detail = client.get(reverse('order-detail', args=[order.pk]))
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(len(detail.data['feedback']), 2)
+        self.assertEqual(set(detail.data['reviewed_products']), {r['product'] for r in detail.data['feedback']})
         client.force_authenticate(None)
         review = client.get('/api/reviews/').data['results'][0]
         self.assertEqual(review['comment'], 'Fresh')
         for field in ('order', 'customer', 'customer_phone', 'delivery_location', 'fulfillment_mode', 'items_reviewed'):
             self.assertNotIn(field, review)
+
+    def test_two_purchased_items_have_independent_public_ratings_after_submission(self):
+        from catalog.models import Product
+        from orders.models import Order, OrderItem
+
+        order = Order.objects.create(store=self.store, customer=self.customer, state='COMPLETED')
+        choices = [(Product.objects.create(store=self.store, name=name, price=500), score)
+                   for name, score in [('Bread', 5), ('Milk', 2)]]
+        for product, _ in choices:
+            OrderItem.objects.create(order=order, product=product, quantity=1, unit_price=500)
+        StoreReview.objects.create(store=self.store, customer=self.customer, rating=1, comment='Store only')
+        buyer, public = APIClient(), APIClient()
+        buyer.force_authenticate(self.customer)
+        menu = reverse('product-list')
+        self.assertTrue(all(p['review_count'] == 0 for p in public.get(menu, {'store': self.store.pk}).data))
+        for index, (product, score) in enumerate(choices):
+            response = buyer.post(reverse('review-list'), {
+                'order': order.pk, 'store': self.store.pk, 'product': product.pk,
+                'rating': score, 'comment': product.name,
+            })
+            self.assertEqual(response.status_code, 201)
+            detail = buyer.get(reverse('order-detail', args=[order.pk])).data
+            self.assertEqual(detail['has_review'], index == 1)
+            self.assertEqual(len(detail['feedback']), index + 1)
+            self.assertIn(product.pk, detail['reviewed_products'])
+
+        listing = {p['id']: p for p in public.get(menu, {'store': self.store.pk}).data}
+        for product, score in choices:
+            reviews = public.get(reverse('review-list'), {'product': product.pk}).data
+            self.assertEqual([r['comment'] for r in reviews['results']], [product.name])
+            self.assertEqual(reviews['star_counts'][score], 1)
+            for row in (listing[product.pk], public.get(reverse('product-detail', args=[product.pk])).data):
+                self.assertEqual((row['review_count'], row['avg_rating']), (1, score))
 
     def test_valid_review_serializer(self):
         # Valid review comment and rating
