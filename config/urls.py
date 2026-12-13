@@ -40,6 +40,7 @@ from django.http import JsonResponse
 from django.db import connection
 from django.shortcuts import redirect
 from users.throttles import LoginRateThrottle
+from users.appearance import AppearanceView
 
 def root_redirect(request):
     return redirect('/api/')
@@ -101,6 +102,7 @@ urlpatterns = [
     path('', root_redirect),
     path('favicon.ico', favicon_view),
     path(settings.ADMIN_URL, admin.site.urls),
+    path('api/appearance/', AppearanceView.as_view(), name='site-appearance'),
     path('api/token/', TokenObtainPairView.as_view(throttle_classes=[LoginRateThrottle]), name='token_obtain_pair'),
     path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
     path('api/register/', CustomerRegistrationView.as_view(), name='api_register'),

@@ -78,3 +78,20 @@ class PushDevice(models.Model):
     def __str__(self):
         return f"{self.user.username} - {self.platform} ({self.push_token[:10]}...)"
 
+
+class SiteAppearance(models.Model):
+    class Season(models.TextChoices):
+        AUTO = 'auto', 'Automatic'
+        NONE = 'none', 'None'
+        CHRISTMAS = 'christmas', 'Christmas'
+        NEW_YEAR = 'new_year', 'New Year'
+        VALENTINE = 'valentine', "Valentine's Day"
+        RAMADAN = 'ramadan', 'Ramadan'
+        EID = 'eid', 'Eid'
+        EASTER = 'easter', 'Easter'
+        SPRING = 'spring', 'Spring'
+        SUMMER = 'summer', 'Summer'
+        AUTUMN = 'autumn', 'Autumn'
+        WINTER = 'winter', 'Winter'
+
+    season = models.CharField(max_length=16, choices=Season.choices, default=Season.AUTO)
