@@ -1,5 +1,6 @@
 import uuid
 from django.utils.text import slugify
+from django.core.validators import MaxValueValidator
 from django.db import models
 from stores.models import Store
 from config.image_utils import compress_image
@@ -46,6 +47,9 @@ class Product(models.Model):
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True)
     price = models.DecimalField(max_digits=10, decimal_places=2)
+    discount_percent = models.PositiveSmallIntegerField(default=0, validators=[MaxValueValidator(99)])
+    discount_starts_at = models.DateTimeField(null=True, blank=True)
+    discount_ends_at = models.DateTimeField(null=True, blank=True)
     volume_prices = models.JSONField(default=list, blank=True)
     image = models.ImageField(upload_to='products/', max_length=255, null=True, blank=True)
     image2 = models.ImageField(upload_to='products/', max_length=255, null=True, blank=True)

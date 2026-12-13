@@ -212,3 +212,22 @@ class BookingTests(TestCase):
                 self.assertEqual(self.client.get(self.url).data['count'], 0)
                 self.assertEqual(self.client.get(self.base).status_code, 404)
                 self.assertEqual(self.client.get(self.base+'receipt/').status_code, 404)
+
+    def test_settle_with_product_override_and_deposit(self):
+        from catalog.models import Product
+        from orders.models import Order
+        self.verify()
+        Reservation.objects.update(reservation_time=timezone.now())
+        checkin = self.client.post(self.base + 'check_in/')
+        url = '/api/sessions/' + str(checkin.data['session_id']) + '/settle/'
+        product = Product.objects.create(store=self.store, name='Meal', price=10000, discount_percent=30)
+        line = dict(product=product.pk, quantity=1, discount_percent=20, expected_unit_price=8000)
+        payload = dict(store=self.store.pk, items=[line], settled=True,
+                       expected_prepaid=0, expected_balance=4000)
+        result = self.client.post(url, payload, format='json')
+        self.assertEqual(result.status_code, 201, result.data)
+        order = Order.objects.get(pk=result.data['id'])
+        self.assertEqual(order.total_amount, 8000)
+        self.assertEqual(order.payments.get().amount, 4000)
+        self.assertEqual(order.items.get().discount_override_by_id, self.owner.pk)
+        self.assertEqual(order.items.get().scheduled_discount_percent, 30)

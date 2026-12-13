@@ -12,7 +12,7 @@ from rest_framework import serializers
 
 from catalog.models import InventoryStock, Product, RecipeIngredient
 from catalog.options import MAX_LINE_PRICE, price_options
-from catalog.pricing import online_discount, volume_price
+from catalog.pricing import active_percent, online_discount, product_discount, volume_price
 from orders.models import Order, OrderItem, OrderRescheduleRequest
 
 class OrderItemSerializer(serializers.ModelSerializer):
@@ -22,6 +22,8 @@ class OrderItemSerializer(serializers.ModelSerializer):
                                        min_value=1, max_value=9223372036854775807)
     quantity = serializers.IntegerField(min_value=1, max_value=999999, default=1)
     selected_options = serializers.DictField(required=False)
+    # Missing means use the active product rate. Zero deliberately removes it at POS.
+    discount_percent = serializers.IntegerField(min_value=0, max_value=99, required=False)
     expected_unit_price = serializers.DecimalField(
         max_digits=10, decimal_places=2, min_value=0, required=False, write_only=True,
     )
@@ -31,8 +33,9 @@ class OrderItemSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'public_id', 'product', 'quantity', 'unit_price', 'is_ready',
             'selected_options', 'expected_unit_price', 'option_summary', 'volume_saving',
+            'discount_percent', 'discount_amount',
         ]
-        read_only_fields = ['is_ready', 'unit_price', 'option_summary', 'volume_saving']
+        read_only_fields = ['is_ready', 'unit_price', 'option_summary', 'volume_saving', 'discount_amount']
         extra_kwargs = {'quantity': {'min_value': 1}}
 
     def to_representation(self, instance):
@@ -246,6 +249,16 @@ class OrderSerializer(serializers.ModelSerializer):
             'pos_custom_items', 'delivery_fee',
         }:
             raise serializers.ValidationError('Order pricing cannot be edited after checkout.')
+        if any('discount_percent' in item for item in data.get('items', [])):
+            if not is_instant:
+                raise serializers.ValidationError({'items': 'Only a cashier can override a product discount.'})
+            from rest_framework.exceptions import PermissionDenied
+            cashier = getattr(self.context.get('request'), 'user', None)
+            store = data['store']
+            # Both POS endpoints currently allow only the seller of the selected store.
+            if not (cashier and cashier.is_authenticated and cashier.is_active
+                    and cashier.role == 'SELLER' and store.owner_id == cashier.pk):
+                raise PermissionDenied('Product overrides require POS access to this store.')
         if self.instance and ('reservation' in data or self.instance.reservation_id):
             raise serializers.ValidationError('Manage this booking from Reservations.')
         if (fulfillment_mode == Order.FulfillmentMode.RESERVATION) != bool(data.get('reservation')):
@@ -348,6 +361,8 @@ class OrderSerializer(serializers.ModelSerializer):
                 ).order_by('pk'))
             }
             processed_items = []
+            # Price every line and the store promotion at one instant, after locks.
+            priced_at = timezone.now()
             # Aggregate across different options before pricing any line.
             quantities = Counter()
             for item in submitted_items:
@@ -360,14 +375,18 @@ class OrderSerializer(serializers.ModelSerializer):
                         f'items.{index}.product': 'The selected product is unavailable from this store.',
                     })
                 base = volume_price(product, quantities[product.pk])
+                scheduled = active_percent(product, priced_at)
+                percent = item.get('discount_percent', scheduled)
+                override = 'discount_percent' in item
+                saving = product_discount(base, percent) if percent else Decimal(0)
                 try:
                     selected, summary, unit_price = price_options(
-                        product, item.get('selected_options', {}), base_price=base
+                        product, item.get('selected_options', {}), base_price=base - saving
                     )
                 except serializers.ValidationError as error:
                     raise serializers.ValidationError({f'items.{index}.selected_options': error.detail}) from error
                 expected = item.get('expected_unit_price')
-                if (expected is not None or base != product.price) and expected != unit_price:
+                if (expected is not None or base != product.price or saving or override) and expected != unit_price:
                     raise serializers.ValidationError({
                         f'items.{index}.expected_unit_price':
                             f'The price for {product.name} changed to {unit_price:.2f}. Review checkout. If already paid, contact the store before paying again.',
@@ -380,6 +399,10 @@ class OrderSerializer(serializers.ModelSerializer):
                     'quantity': quantity,
                     'unit_price': unit_price,
                     'volume_saving': product.price - base,
+                    'scheduled_discount_percent': scheduled,
+                    'discount_percent': percent,
+                    'discount_amount': saving,
+                    'discount_override_by_id': self.context['request'].user.pk if override else None,
                     'selected_options': selected,
                     'option_summary': summary,
                 })
@@ -396,7 +419,7 @@ class OrderSerializer(serializers.ModelSerializer):
                 if discount < 0 or discount > total:
                     raise serializers.ValidationError({'discount_amount': 'Use an amount from zero to the subtotal.'})
             else:
-                discount = online_discount(store, total)
+                discount = online_discount(store, total, priced_at)
                 if expected_discount != discount:
                     raise serializers.ValidationError({
                         'expected_discount': 'The store offer changed. Refresh checkout and check the total. '

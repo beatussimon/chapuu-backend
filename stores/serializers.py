@@ -142,7 +142,7 @@ class StoreSerializer(serializers.ModelSerializer):
         model = Store
         fields = [
             'id', 'public_id', 'handle', 'owner', 'owner_username', 'is_business', 'business_paused', 'main_store', 'name', 'store_type', 'location', 'latitude', 'longitude', 'directions',
-            'discount_percent', 'discount_minimum',
+            'discount_percent', 'discount_minimum', 'discount_starts_at', 'discount_ends_at',
             'requires_table_for_dine_in', 'contact_phone', 'accepts_reservations',
             'contact_email', 'image', 'image_url', 'is_active', 'is_open', 'working_hours', 
             'base_delivery_fee', 'created_at', 'free_trial_start', 'free_trial_end', 'kitchen_settings', 'payment_methods',
@@ -184,9 +184,13 @@ class StoreSerializer(serializers.ModelSerializer):
                 raise PermissionDenied('Only the owner can change this store.')
             if 'owner' in attrs and attrs['owner'].pk != user.pk:
                 raise PermissionDenied('You cannot change the store owner.')
-            if ('discount_percent' in attrs or 'discount_minimum' in attrs) and user.role != 'SELLER':
+            if user.role != 'SELLER' and attrs.keys() & {
+                'discount_percent', 'discount_minimum', 'discount_starts_at', 'discount_ends_at'
+            }:
                 raise PermissionDenied('Only the store owner can offer a discount.')
 
+        from catalog.pricing import validate_discount_window
+        validate_discount_window(attrs, self.instance)
         # Check if this is an update to an existing store
         if self.instance and user:
             # Check if user is a regular seller (not admin or superuser)

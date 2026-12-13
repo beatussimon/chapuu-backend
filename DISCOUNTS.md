@@ -22,15 +22,45 @@ A basket of 50 costs 45,000 before extras. With a qualifying 10% online discount
 the buyer pays 40,500 before delivery. Because every unit takes the new rate, the
 basket may cost less at a break than just below it. Choose breaks with this in mind.
 
+## Scheduled offers and POS
+
+A product can have its own discount of 1–99% for both online and POS purchases.
+A value of 0 turns it off. Product and store offers each have optional start
+and end times. A blank start means the offer starts immediately. A blank end
+keeps the offer running until disabled. An offer begins at its start time and
+ends just before its end time. An order uses the checkout time, including
+orders scheduled for future collection.
+
+At POS, the store owner can replace the scheduled product percentage on one
+line. A 0% override removes the promotion on that line. The schedule and all
+other sales are unchanged. This also works when settling a table. The owner,
+scheduled rate, actual rate and per-unit saving are recorded on the sale.
+
 ## Calculation and release
 
 1. Aggregate quantities by product within one store checkout.
-2. Select the highest qualifying break, then add each line's option prices.
-3. Compare that subtotal to the minimum. Round the percentage discount down to
-   whole TSh. Walk-in POS still uses quantity prices, followed by its manual
-   discount only.
-4. Save the unit price, per-unit volume saving, applied percentage and actual order
-   discount. Delivery updates retain those amounts. Existing orders keep their prices.
+2. Select the highest qualifying break. Apply the effective product percentage
+   to that unit price, rounding the saving down to two decimal places.
+3. Add the full price of extras to each discounted unit, then multiply by quantity.
+4. Compare the online subtotal to the store minimum. Round the store discount
+   down to whole TSh. POS uses its manual bill discount in place of this offer.
+5. Save the unit price, per-unit quantity and product savings, applied percentages
+   and bill discount. Delivery updates retain the original savings.
+
+For example, 50 units priced at TSh 900 each after quantity pricing qualify for
+a 20% product discount. With TSh 50 in extras per unit, the price becomes
+TSh 770 each. A qualifying 10% online offer reduces the TSh 38,500 subtotal
+to TSh 34,650.
+
+The product and store API fields are `discount_percent`, `discount_starts_at`
+and `discount_ends_at`. Send ISO 8601 times with UTC or a numeric offset. To clear
+a boundary send null in JSON or an empty multipart field. The menu returns
+unmodified prices, tiers and schedules. The store detail response also includes
+each requested product's schedule in `checkout_prices`. An online order must
+omit `discount_percent` on items. At POS omit it for the scheduled rate, or
+send an integer from 0 through 99 for an individual line override. In the order
+response, item `discount_amount` is the per-unit product saving, separate from
+the order-wide `discount_amount`.
 
 Deploy the additive catalog, stores and orders migrations with the backend.
 Update both clients before enabling any offers. Offers default to off. Older

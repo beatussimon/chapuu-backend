@@ -531,7 +531,8 @@ class StoreViewSet(PublicLookupMixin, viewsets.ModelViewSet):
             if len(ids) > 200 or any(not (i.isascii() and i.isdecimal() and len(i) <= 18) for i in ids):
                 raise ValidationError({'pricing': 'Supply up to 200 product IDs.'})
             rows = Product.objects.filter(store=instance, is_active=True, pk__in=ids).values(
-                'id', 'price', 'volume_prices', 'options'
+                'id', 'price', 'volume_prices', 'options',
+                'discount_percent', 'discount_starts_at', 'discount_ends_at',
             )
             data['checkout_prices'] = [dict(row, price=str(row['price'])) for row in rows]
         return Response(data, headers={'Cache-Control': 'private, no-store'})

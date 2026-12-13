@@ -123,6 +123,12 @@ class OrderItem(models.Model):
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)
     # Difference from the regular per-unit price, excluding option surcharges.
     volume_saving = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # Per-unit product promotion before extras. Keep the original rate and cashier
+    # reference even when a POS override removes an offer or the account is deleted.
+    scheduled_discount_percent = models.PositiveSmallIntegerField(default=0)
+    discount_percent = models.PositiveSmallIntegerField(default=0)
+    discount_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    discount_override_by_id = models.PositiveBigIntegerField(null=True, editable=False)
     selected_options = models.JSONField(default=dict, blank=True)
     option_summary = models.JSONField(default=list, blank=True)
     

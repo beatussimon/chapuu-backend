@@ -1,4 +1,4 @@
-"""All-unit quantity prices. Sum options after the tier, apply one promotion per order."""
+"""All-unit tiers, then per-item discounts, then extras and a store-wide offer."""
 from decimal import Decimal, ROUND_DOWN
 
 from rest_framework import serializers
@@ -34,8 +34,29 @@ def volume_price(product, quantity):
     return price
 
 
-def online_discount(store, subtotal):
+def validate_discount_window(attrs, instance):
+    # PATCH must also compare the unmodified endpoint of the window.
+    start = attrs.get('discount_starts_at', getattr(instance, 'discount_starts_at', None))
+    end = attrs.get('discount_ends_at', getattr(instance, 'discount_ends_at', None))
+    if start and end and end <= start:
+        raise serializers.ValidationError({'discount_ends_at': 'End time must be after the start time.'})
+
+
+def active_percent(offer, at):
+    if offer.discount_starts_at and at < offer.discount_starts_at:
+        return 0
+    if offer.discount_ends_at and at >= offer.discount_ends_at:
+        return 0
+    return offer.discount_percent
+
+
+def product_discount(base, percent):
+    return (base * Decimal(percent) / 100).quantize(Decimal('0.01'), rounding=ROUND_DOWN)
+
+
+def online_discount(store, subtotal, at):
     """TZS is paid in whole shillings. Never round the discount above the offer."""
-    if not store.discount_percent or subtotal < store.discount_minimum:
+    percent = active_percent(store, at)
+    if not percent or subtotal < store.discount_minimum:
         return Decimal(0)
-    return (subtotal * store.discount_percent / 100).quantize(Decimal("1"), rounding=ROUND_DOWN)
+    return (subtotal * percent / 100).quantize(Decimal("1"), rounding=ROUND_DOWN)

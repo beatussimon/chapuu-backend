@@ -24,6 +24,8 @@ class Store(models.Model):
     directions = models.TextField(blank=True, null=True,
         help_text="Local landmark details or delivery directions provided by the seller")
     discount_percent = models.PositiveSmallIntegerField(default=0, validators=[MaxValueValidator(99)])
+    discount_starts_at = models.DateTimeField(null=True, blank=True)
+    discount_ends_at = models.DateTimeField(null=True, blank=True)
     discount_minimum = models.PositiveIntegerField(default=0, validators=[MaxValueValidator(99999999)])
     requires_table_for_dine_in = models.BooleanField(default=True,
         help_text="If True, table selection is mandatory for dine-in orders.")
