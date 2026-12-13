@@ -101,6 +101,28 @@ class CheckoutReplayTests(TestCase):
         self.assertEqual(stock.quantity, 1)
         self.assertEqual(Payment.objects.count(), 1)
 
+    def test_late_sellout_rolls_back_new_proof_and_order(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from catalog.models import InventoryStock
+
+        self.item.requires_inventory = True
+        self.item.requires_kitchen = False
+        self.item.save()
+        InventoryStock.objects.update_or_create(product=self.item, defaults={"quantity": 1})
+        from unittest.mock import patch
+        from django.core.files.storage import FileSystemStorage
+        field = Order._meta.get_field("payment_receipt")
+        with TemporaryDirectory() as root, patch.object(field, "storage", FileSystemStorage(location=root)):
+            self.assertEqual(self.submit(2).status_code, 400)
+            self.assertFalse(any(f.is_file() for f in Path(root).rglob("*")))
+            self.assertFalse(Order.objects.exists())
+            self.assertFalse(CheckoutRequest.objects.exists())
+            self.assertFalse(Payment.objects.exists())
+            self.assertEqual(self.submit(1).status_code, 201)
+            self.assertEqual(self.submit(1).status_code, 200)
+            self.assertEqual(sum(f.is_file() for f in Path(root).rglob("*")), 1)
+
     def test_receipt_storage_flush_and_short_write(self):
         import os
         import tempfile

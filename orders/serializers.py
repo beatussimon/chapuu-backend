@@ -314,27 +314,38 @@ class OrderSerializer(serializers.ModelSerializer):
 
             if validated_data.get('reservation') and total <= 0:
                 raise serializers.ValidationError('The meal total must be positive.')
-            self.deduct_stock(products, quantities)
-
             scheduled_time = validated_data.get('scheduled_time')
             if scheduled_time and validated_data.get('prep_time_option', 'DYNAMIC') == 'DYNAMIC':
                 max_prep = max((product.get_average_prep_time() for product in products.values()), default=0)
                 validated_data['scheduled_start_time'] = scheduled_time - timedelta(minutes=max_prep)
 
+            # Finish the receipt flush and line inserts before taking a contested
+            # stock lock. The outer checkout transaction still includes all writes.
             upload = validated_data.get("payment_receipt")
-            if upload:
-                from config.receipts import ReceiptUnavailable, confirm_receipt
-
-                size = upload.size
-                try:
-                    order = Order.objects.create(total_amount=total, **validated_data)
-                    confirm_receipt(order.payment_receipt, size)
-                except OSError:
-                    # Roll back the claim and inventory. Do not expose storage paths.
-                    raise ReceiptUnavailable() from None
-            else:
-                order = Order.objects.create(total_amount=total, **validated_data)
-            OrderItem.objects.bulk_create([OrderItem(order=order, **item) for item in processed_items])
+            order = Order(total_amount=total, **validated_data)
+            try:
+                if upload:
+                    from config.receipts import ReceiptUnavailable, confirm_receipt
+                    size = upload.size
+                    try:
+                        order.save(force_insert=True)
+                        confirm_receipt(order.payment_receipt, size)
+                    except OSError:
+                        raise ReceiptUnavailable() from None
+                else:
+                    order.save(force_insert=True)
+                OrderItem.objects.bulk_create([OrderItem(order=order, **item) for item in processed_items])
+                self.deduct_stock(products, quantities)
+            except Exception:
+                # A DB rollback cannot undo a file write. Remove only this new
+                # upload if it lost the stock race or storage verification failed.
+                if upload and order.payment_receipt and order.payment_receipt._committed:
+                    try:
+                        order.payment_receipt.delete(save=False)
+                    except OSError:
+                        import logging
+                        logging.getLogger(__name__).warning("Could not discard uncommitted receipt")
+                raise
             return order
 
     @staticmethod
