@@ -1,8 +1,11 @@
 """Business owners and delegated staff. All authority comes from current membership."""
-from datetime import timedelta
+from collections import Counter
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.db.models import Count, F, Q, Sum
+from django.db.models.functions import Trunc
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers
@@ -19,6 +22,70 @@ from .models import User
 from .serializers import StaffSerializer
 
 STAFF_ROLES = ('CHEF', 'DELIVERY', 'ACCOUNTANT')
+
+
+REPORT_TZ = ZoneInfo('Africa/Dar_es_Salaam')
+
+
+def report_period(params):
+    now = timezone.now().astimezone(REPORT_TZ)
+    if 'from' not in params and 'to' not in params:
+        # Older clients use a rolling window.
+        days = serializers.ChoiceField(choices=[7, 30, 90]).run_validation(params.get('days', 30))
+        return now - timedelta(days=days), now, days
+    date_field = serializers.DateField()
+    start = date_field.run_validation(params.get('from'))
+    end = date_field.run_validation(params.get('to'))
+    if start.year < 1000 or start > end or end > now.date():
+        raise ValidationError({'detail': 'Choose a valid date range ending today or earlier.'})
+    return (datetime.combine(start, time.min, REPORT_TZ),
+            min(now, datetime.combine(end + timedelta(days=1), time.min, REPORT_TZ)),
+            (end - start).days + 1)
+
+
+def order_report(rows, start, end, days):
+    unit = 'hour' if days == 1 else 'day' if days <= 93 else 'month'
+    stores = {row['id']: row for row in rows}
+    for row in rows:
+        row.update(orders=0, completed=0, sales=0)
+
+    # Keep zero-order intervals on the time axis, including quiet dates at either end.
+    point = start.replace(minute=0, second=0, microsecond=0)
+    if unit != 'hour':
+        point = point.replace(hour=0)
+    if unit == 'month':
+        point = point.replace(day=1)
+    series = {}
+    while point < end:
+        series[point] = {'at': point.isoformat(), 'orders': 0, 'sales': 0}
+        if unit == 'month':
+            point = (point + timedelta(days=32)).replace(day=1)
+        else:
+            point += timedelta(hours=1) if unit == 'hour' else timedelta(days=1)
+
+    # One scoped query keeps the branch totals, status mix and trend in sync.
+    groups = Order.objects.filter(
+        store_id__in=stores.keys(), created_at__gte=start, created_at__lt=end,
+    ).order_by().values(
+        'store_id', 'state', bucket=Trunc('created_at', unit, tzinfo=REPORT_TZ),
+    ).annotate(count=Count('pk'), amount=Sum('total_amount', filter=Q(state=Order.State.COMPLETED), default=0))
+    counts = Counter()
+    for group in groups:
+        row = stores[group['store_id']]
+        bucket = series[group['bucket']]
+        counts[group['state']] += group['count']
+        row['orders'] += group['count']
+        bucket['orders'] += group['count']
+        if group['state'] == Order.State.COMPLETED:
+            row['completed'] += group['count']
+            row['sales'] += group['amount']
+            bucket['sales'] += group['amount']
+    labels = dict(Order.State.choices)
+    return {
+        'interval': unit, 'trend': list(series.values()),
+        'statuses': [{'state': state, 'label': labels.get(state, state), 'count': count}
+                     for state, count in counts.most_common()],
+    }
 
 
 def store_id(value):
@@ -66,32 +133,21 @@ def locations(request):
             KitchenSettings.objects.get_or_create(store=store)
         return Response({'id': store.pk}, status=201)
 
-    days = serializers.ChoiceField(choices=[7, 30, 90]).run_validation(
-        request.query_params.get('days', 30)
-    )
+    start, end, days = report_period(request.query_params)
     rows = list(stores.order_by('name', 'pk').values(
         'id', 'public_id', 'handle', 'name', 'location', 'is_open', 'store_type', 'is_active', 'billing_paused',
         is_business=F('owner__is_business'),
     ))
     ids = [row['id'] for row in rows]
-    # Group independently to avoid multiplying sales by team size.
-    completed = Q(state='COMPLETED')
-    orders = Order.objects.filter(
-        store_id__in=ids, created_at__gte=timezone.now() - timedelta(days=days),
-    ).values('store_id').annotate(
-        orders=Count('pk'), completed=Count('pk', filter=completed),
-        sales=Sum('total_amount', filter=completed, default=0),
-    )
-    sales = {row.pop('store_id'): row for row in orders}
+    report = order_report(rows, start, end, days)
     headcounts = dict(User.objects.filter(
         employed_store_id__in=ids, is_active=True, role__in=STAFF_ROLES,
     ).values('employed_store_id').annotate(size=Count('pk')).values_list('employed_store_id', 'size'))
     for row in rows:
-        row.update(sales.get(row['id'], {'orders': 0, 'completed': 0, 'sales': 0}))
         row['staff'] = headcounts.get(row['id'], 0)
     totals = {key: sum(row[key] for row in rows) for key in ('orders', 'completed', 'sales', 'staff')}
     main = main_location(request.user) if owner else None
-    return Response({'owner': owner, 'days': days, 'stores': rows, 'totals': totals,
+    return Response({'owner': owner, 'days': days, 'stores': rows, 'totals': totals, **report,
                      'main_id': main.pk if main else None, 'brand': brand_name(main.name) if main else ''})
 
 

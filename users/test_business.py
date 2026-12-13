@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.test import override_settings
 from django.utils import timezone
@@ -76,6 +76,44 @@ class BusinessTests(APITestCase):
         self.assertEqual(self.client.get('/api/business/?days=1').status_code, 400)
         self.client.force_authenticate(self.manager)
         self.assertEqual(self.client.get('/api/business/?days=7').data['totals']['sales'], 150)
+
+    def test_location_charts_use_inclusive_tanzania_dates_and_branch_scope(self):
+        for store, state, instant in [
+            (self.a, 'COMPLETED', '2024-02-28T20:59:59Z'),
+            (self.a, 'COMPLETED', '2024-02-28T21:00:00Z'),
+            (self.b, 'CANCELLED', '2024-02-29T20:59:59Z'),
+            (self.b, 'COMPLETED', '2024-02-29T21:00:00Z'),
+            (self.c, 'COMPLETED', '2024-02-29T10:00:00Z'),
+        ]:
+            order = Order.objects.create(store=store, state=state, total_amount=1200)
+            Order.objects.filter(pk=order.pk).update(created_at=datetime.fromisoformat(instant))
+
+        day = {'from': '2024-02-29', 'to': '2024-02-29'}
+        report = self.client.get('/api/business/', day).data
+        self.assertEqual(report['totals'], {'orders': 2, 'completed': 1, 'sales': 1200, 'staff': 3})
+        self.assertEqual(report['interval'], 'hour')
+        self.assertEqual(len(report['trend']), 24)
+        self.assertEqual(report['trend'][0], {'at': '2024-02-29T00:00:00+03:00', 'orders': 1, 'sales': 1200})
+        self.assertEqual(report['trend'][1]['orders'], 0)
+        self.assertEqual(report['trend'][-1]['orders'], 1)
+        self.assertEqual(report['trend'][-1]['sales'], 0)
+        self.assertEqual({s['state']: s['count'] for s in report['statuses']}, {'COMPLETED': 1, 'CANCELLED': 1})
+        self.client.force_authenticate(self.manager)
+        report = self.client.get('/api/business/', day).data
+        self.assertEqual(report['statuses'], [{'state': 'COMPLETED', 'label': 'Completed', 'count': 1}])
+        self.assertEqual(sum(p['orders'] for p in report['trend']), 1)
+
+    def test_empty_periods_and_range_validation(self):
+        for end, interval, size in [('2024-01-03', 'day', 3), ('2024-12-31', 'month', 12)]:
+            report = self.client.get('/api/business/', {'from': '2024-01-01', 'to': end}).data
+            self.assertEqual(report['interval'], interval)
+            self.assertEqual(len(report['trend']), size)
+            self.assertEqual(report['statuses'], [])
+            self.assertTrue(all(p['orders'] == p['sales'] == 0 for p in report['trend']))
+        for params in [{'from': '2024-01-01'}, {'to': '2024-02-02'},
+                       {'from': '2024-02-02', 'to': '2024-01-01'},
+                       {'from': '2024-02-30', 'to': '2024-03-01'}]:
+            self.assertEqual(self.client.get('/api/business/', params).status_code, 400)
 
     def test_switching_store_scopes_tools(self):
         self.assertEqual(self.client.get('/api/stores/my_store/', {'store': self.b.pk}).data['id'], self.b.pk)
