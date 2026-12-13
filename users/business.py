@@ -15,6 +15,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from billing.live import team_changed
+from billing.models import CommissionLedgerEntry
 from orders.models import Order
 from stores.models import KitchenSettings, Store
 from stores.branches import brand_name, location_fields, main_location
@@ -69,9 +70,10 @@ def order_report(rows, start, end, days):
     groups = Order.objects.filter(
         store_id__in=stores.keys(), created_at__gte=start, created_at__lt=end,
     ).order_by().values(
-        'store_id', 'state', bucket=Trunc('created_at', unit, tzinfo=REPORT_TZ),
+        'store_id', 'state', 'fulfillment_mode', bucket=Trunc('created_at', unit, tzinfo=REPORT_TZ),
     ).annotate(count=Count('pk'), amount=Sum('total_amount', filter=Q(state=Order.State.COMPLETED), default=0))
     counts = Counter()
+    fulfillment = Counter()
     for group in groups:
         row = stores[group['store_id']]
         bucket = series[group['bucket']]
@@ -86,11 +88,42 @@ def order_report(rows, start, end, days):
             target['sales'] += group['amount']  # Filtered to completed orders above.
         if group['state'] == Order.State.COMPLETED:
             row['completed'] += group['count']
+            fulfillment[group['fulfillment_mode'] or 'OTHER'] += group['count']
     labels = dict(Order.State.choices)
     return {
         'interval': unit, 'trend': list(series.values()),
+        'fulfillment_breakdown': [{'fulfillment_mode': mode, 'count': count}
+                                  for mode, count in fulfillment.most_common()],
         'statuses': [{'state': state, 'label': labels.get(state, state), 'count': count}
                      for state, count in counts.most_common()],
+    }
+
+
+def owner_overview(ids, start, end, report, totals):
+    # Match seller analytics: fees belong to the posting period, even if the
+    # order was placed earlier. Never infer fees from a branch's current rate.
+    fees = CommissionLedgerEntry.objects.filter(
+        store_id__in=ids, created_at__gte=start, created_at__lt=end,
+    ).order_by().values(
+        bucket=Trunc('created_at', report['interval'], tzinfo=REPORT_TZ),
+    ).annotate(amount=Sum('commission_amount'))
+    posted = {item['bucket'].isoformat(): item['amount'] for item in fees}
+    commission = sum(posted.values())
+    sales, completed, orders = totals['sales'], totals['completed'], totals['orders']
+    return {
+        'kpi': {
+            'total_revenue': sales, 'total_commission': commission, 'net_revenue': sales - commission,
+            'total_orders': orders, 'completed_orders': completed,
+            'cancelled_orders': next((item['count'] for item in report['statuses']
+                                      if item['state'] == Order.State.CANCELLED), 0),
+            'avg_order_value': round(sales / completed, 2) if completed else 0,
+            'completion_rate': round(100 * completed / orders, 1) if orders else 0,
+        },
+        'revenue_by_period': [
+            {'day': point['at'], 'revenue': point['sales'],
+             'net_revenue': point['sales'] - posted.get(point['at'], 0)}
+            for point in report['trend']
+        ],
     }
 
 
@@ -152,6 +185,8 @@ def locations(request):
     for row in rows:
         row['staff'] = headcounts.get(row['id'], 0)
     totals = {key: sum(row[key] for row in rows) for key in ('orders', 'completed', 'sales', 'staff')}
+    if owner:
+        report.update(owner_overview(ids, start, end, report, totals))
     main = main_location(request.user) if owner else None
     return Response({'owner': owner, 'days': days, 'stores': rows, 'totals': totals, **report,
                      'main_id': main.pk if main else None, 'brand': brand_name(main.name) if main else ''})

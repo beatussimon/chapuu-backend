@@ -77,6 +77,47 @@ class BusinessTests(APITestCase):
         self.client.force_authenticate(self.manager)
         self.assertEqual(self.client.get('/api/business/?days=7').data['totals']['sales'], 150)
 
+    def test_owner_overview_uses_posted_fees_and_completed_fulfillment(self):
+        from billing.models import CommissionLedgerEntry
+
+        for store, mode, amount, fee in [
+            (self.a, 'DINE_IN', 100, 7), (self.b, 'PICKUP', 300, 6),
+            (self.b, 'PICKUP', 200, 0), (self.c, 'DELIVERY', 500, 35),
+        ]:
+            order = Order.objects.create(store=store, total_amount=amount, state='COMPLETED', fulfillment_mode=mode)
+            CommissionLedgerEntry.objects.create(store=store, order=order, order_amount=amount, commission_amount=fee)
+        Order.objects.create(store=self.a, total_amount=800, state='CANCELLED', fulfillment_mode='DELIVERY')
+        data = self.client.get('/api/business/?days=7').data
+        self.assertEqual(data['kpi'], {
+            'total_revenue': 600, 'total_commission': 13, 'net_revenue': 587,
+            'total_orders': 4, 'completed_orders': 3, 'cancelled_orders': 1,
+            'avg_order_value': 200, 'completion_rate': 75,
+        })
+        self.assertEqual(sum(p['net_revenue'] for p in data['revenue_by_period']), 587)
+        self.assertEqual(data['fulfillment_breakdown'], [
+            {'fulfillment_mode': 'PICKUP', 'count': 2}, {'fulfillment_mode': 'DINE_IN', 'count': 1}])
+        self.client.force_authenticate(self.manager)
+        branch = self.client.get('/api/business/?days=7').data
+        self.assertNotIn('kpi', branch)
+        self.assertNotIn('revenue_by_period', branch)
+        self.assertEqual(branch['fulfillment_breakdown'], [{'fulfillment_mode': 'DINE_IN', 'count': 1}])
+
+    def test_owner_overview_handles_fee_only_and_empty_periods(self):
+        from billing.models import CommissionLedgerEntry
+
+        order = Order.objects.create(store=self.a, total_amount=100, state='COMPLETED')
+        entry = CommissionLedgerEntry.objects.create(store=self.a, order=order, order_amount=100, commission_amount=7)
+        CommissionLedgerEntry.objects.filter(pk=entry.pk).update(created_at=datetime.fromisoformat('2024-03-01T21:00:00Z'))
+        def day(date):
+            return self.client.get('/api/business/', {'from': date, 'to': date}).data
+        empty = day('2024-03-01')
+        self.assertTrue(all(value == 0 for value in empty['kpi'].values()))
+        self.assertEqual(empty['fulfillment_breakdown'], [])
+        fees = day('2024-03-02')
+        self.assertEqual(fees['kpi']['net_revenue'], -7)
+        self.assertEqual(fees['revenue_by_period'][0]['net_revenue'], -7)
+        self.assertEqual(fees['revenue_by_period'][1]['net_revenue'], 0)
+
     def test_location_charts_use_inclusive_tanzania_dates_and_branch_scope(self):
         for store, state, instant in [
             (self.a, 'COMPLETED', '2024-02-28T20:59:59Z'),
