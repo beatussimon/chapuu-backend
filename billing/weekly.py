@@ -25,7 +25,7 @@ class Statements(views.MonthlyInvoiceViewSet):
     permission_classes = [BillingAccess]
 
     def get_queryset(self):
-        return super().get_queryset().select_related('store').prefetch_related('payments')
+        return super().get_queryset().select_related('store__owner').prefetch_related('payments')
 
     @action(detail=False, methods=['get'])
     def summary(self, request):

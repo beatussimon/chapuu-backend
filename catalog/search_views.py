@@ -4,7 +4,7 @@ from math import isfinite
 from zlib import crc32
 
 from django.core.cache import cache
-from django.db.models import Avg, IntegerField, Q, Value
+from django.db.models import Avg, F, IntegerField, Q, Value
 from django.db.models.functions import Coalesce, NullIf
 from django.utils import timezone
 from rest_framework import permissions, serializers, status
@@ -177,7 +177,9 @@ class UniversalSearchView(APIView):
 
         if search_type in ('all', 'products'):
             ranked = score_products(
-                list(products.select_related('store', 'category', 'stock')),
+                list(products.select_related('store', 'category', 'stock').annotate(
+                    store_is_business=F('store__owner__is_business'),
+                )),
                 lat, lng, scoring_radius, request.user, q,
             )
             sort_search_results(ranked, sort)
@@ -243,18 +245,17 @@ class TrendingSearchView(APIView):
         for shard_counts in cache.get_many(keys).values():
             counts.update(shard_counts)
 
-        names = {}
+        choices = {}
         for kind in ('product', 'store', 'category'):
             ids = [pk for entry_kind, pk in counts if entry_kind == kind]
             if ids:
-                names.update({
-                    (kind, pk): name
-                    for pk, name in active_catalog(kind).filter(pk__in=ids).values_list('pk', 'name')
-                })
+                extra = {'is_business': F('owner__is_business')} if kind == 'store' else {}
+                for row in active_catalog(kind).filter(pk__in=ids).values('id', 'name', **extra):
+                    choices[kind, row['id']] = {'kind': kind, **row}
 
-        ranked = sorted(names, key=lambda entry: (-counts[entry], *entry))
+        ranked = sorted(choices, key=lambda entry: (-counts[entry], *entry))
         return Response({'results': [
-            {'kind': kind, 'id': pk, 'name': names[kind, pk]}
+            choices[kind, pk]
             for kind, pk in ranked[:TRENDING_RESULT_LIMIT]
         ]})
 

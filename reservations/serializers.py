@@ -22,6 +22,7 @@ class ReservationOrderSerializer(serializers.Serializer):
 
 class ReservationSerializer(serializers.ModelSerializer):
     store_name = serializers.CharField(source='store.name', read_only=True)
+    store_is_business = serializers.BooleanField(source='store.owner.is_business', read_only=True)
     customer_name = serializers.CharField(source='customer.username', read_only=True)
     table_number = serializers.CharField(source='table.number', read_only=True)
     session_id = serializers.SerializerMethodField()
@@ -51,7 +52,7 @@ class ReservationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Reservation
         fields = [
-            'id', 'store', 'store_name', 'customer', 'customer_name', 'table', 'table_number',
+            'id', 'store', 'store_name', 'store_is_business', 'customer', 'customer_name', 'table', 'table_number',
             'reservation_time', 'duration_minutes', 'guest_count', 
             'status', 'deposit_amount', 'created_at', 'session_id', 'session_started_at', 'can_modify',
             'receipt_order', 'linked_order', 'payment_numbers', 'reference', 'verified_at', 'outcome',

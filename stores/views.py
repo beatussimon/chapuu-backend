@@ -213,6 +213,7 @@ class NoticeViewSet(viewsets.ModelViewSet):
                 Order.State.COMPLETED, Order.State.CANCELLED, Order.State.EXPIRED, Order.State.REFUNDED,
             ]).order_by('-id').values(
                 'id', 'state', 'fulfillment_mode', 'scheduled_time', store_name=F('store__name'),
+                store_is_business=F('store__owner__is_business'),
             )[:7])
         return Response({
             'has_live_order': bool(live),
@@ -221,6 +222,7 @@ class NoticeViewSet(viewsets.ModelViewSet):
             'notices': notices.values('id', 'title', 'message', 'created_at')[:50],
             'events': events.order_by('-id').values(
                 'id', 'order_id', 'new_state', 'created_at', 'order__store__name', 'order__fulfillment_mode', 'own_action',
+                store_is_business=F('order__store__owner__is_business'),
             )[:30],
         })
 

@@ -113,10 +113,11 @@ class UserSerializer(serializers.ModelSerializer):
 class StaffSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, min_length=8, trim_whitespace=False)
     store_name = serializers.CharField(source='employed_store.name', read_only=True)
+    store_is_business = serializers.BooleanField(source='employed_store.owner.is_business', read_only=True)
 
     class Meta:
         model = User
-        fields = ('id', 'username', 'password', 'first_name', 'last_name', 'email', 'role', 'phone_number', 'is_active', 'employed_store', 'store_name')
+        fields = ('id', 'username', 'password', 'first_name', 'last_name', 'email', 'role', 'phone_number', 'is_active', 'employed_store', 'store_name', 'store_is_business')
         read_only_fields = ('employed_store',)
 
     def validate_role(self, value):

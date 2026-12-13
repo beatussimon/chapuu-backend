@@ -30,7 +30,7 @@ class StaffManagementViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         staff = User.objects.filter(role__in=['CHEF', 'ACCOUNTANT', 'DELIVERY']).select_related(
-            'employed_store'
+            'employed_store__owner'
         ).order_by('pk')
         if user.role in ('ADMIN', 'SUPERUSER') or user.is_superuser:
             return staff

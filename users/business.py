@@ -2,7 +2,7 @@
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, F, Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers
@@ -70,6 +70,7 @@ def locations(request):
     )
     rows = list(stores.order_by('name', 'pk').values(
         'id', 'name', 'location', 'is_open', 'store_type', 'is_active', 'billing_paused',
+        is_business=F('owner__is_business'),
     ))
     ids = [row['id'] for row in rows]
     # Group independently to avoid multiplying sales by team size.

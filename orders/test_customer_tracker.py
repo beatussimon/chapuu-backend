@@ -32,7 +32,7 @@ class CustomerTrackerTests(APITestCase):
         self.assertTrue(data['has_live_order'])
         self.assertEqual(data['live_orders'], [
             dict(id=order.pk, state='PREPARING', fulfillment_mode='TAKEAWAY',
-                 scheduled_time=None, store_name='Market')
+                 scheduled_time=None, store_name='Market', store_is_business=False)
         ])
         self.client.force_authenticate(self.owner)
         self.assertEqual(self.inbox()['live_orders'], [])

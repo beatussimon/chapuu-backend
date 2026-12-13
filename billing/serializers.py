@@ -3,11 +3,12 @@ from billing.models import CommissionLedgerEntry, MonthlyInvoice, CommissionPaym
 
 class CommissionLedgerEntrySerializer(serializers.ModelSerializer):
     store_name = serializers.CharField(source='store.name', read_only=True)
+    store_is_business = serializers.BooleanField(source='store.owner.is_business', read_only=True)
     order_id = serializers.IntegerField(source='order.id', read_only=True)
 
     class Meta:
         model = CommissionLedgerEntry
-        fields = ['id', 'order', 'order_id', 'store', 'store_name', 'order_amount', 'commission_rate', 'commission_amount', 'entry_type', 'created_at']
+        fields = ['id', 'order', 'order_id', 'store', 'store_name', 'store_is_business', 'order_amount', 'commission_rate', 'commission_amount', 'entry_type', 'created_at']
         read_only_fields = ['id', 'order', 'store', 'order_amount', 'commission_rate', 'commission_amount', 'entry_type', 'created_at']
 
 class MonthlyInvoiceSerializer(serializers.ModelSerializer):
@@ -24,10 +25,11 @@ class MonthlyInvoiceSerializer(serializers.ModelSerializer):
         return latest.rejection_reason if latest and latest.status == 'REJECTED' else ''
 
     store_name = serializers.CharField(source='store.name', read_only=True)
+    store_is_business = serializers.BooleanField(source='store.owner.is_business', read_only=True)
     
     class Meta:
         model = MonthlyInvoice
-        fields = ['id', 'store', 'store_name', 'year', 'month', 'period_start', 'suspension_date', 'suspend_hour', 'destination', 'rejection_reason', 'total_order_amount', 'total_commission', 'order_count', 'status', 'due_date', 'created_at']
+        fields = ['id', 'store', 'store_name', 'store_is_business', 'year', 'month', 'period_start', 'suspension_date', 'suspend_hour', 'destination', 'rejection_reason', 'total_order_amount', 'total_commission', 'order_count', 'status', 'due_date', 'created_at']
         read_only_fields = ['id', 'store', 'year', 'month', 'total_order_amount', 'total_commission', 'order_count', 'due_date', 'created_at']
 
 class CommissionPaymentSerializer(serializers.ModelSerializer):
@@ -44,6 +46,7 @@ class CommissionPaymentSerializer(serializers.ModelSerializer):
     submitted_by_username = serializers.CharField(source='submitted_by.username', read_only=True)
     reviewed_by_username = serializers.CharField(source='reviewed_by.username', read_only=True)
     store_name = serializers.CharField(source='invoice.store.name', read_only=True)
+    store_is_business = serializers.BooleanField(source='invoice.store.owner.is_business', read_only=True)
     invoice_amount = serializers.DecimalField(source='invoice.total_commission', max_digits=12, decimal_places=2, read_only=True)
     due_date = serializers.DateField(source='invoice.due_date', read_only=True)
     period_start = serializers.DateField(source='invoice.period_start', read_only=True)
@@ -55,7 +58,7 @@ class CommissionPaymentSerializer(serializers.ModelSerializer):
     class Meta:
         model = CommissionPayment
         fields = [
-            'id', 'invoice', 'store_name', 'invoice_year', 'invoice_month', 'amount', 'invoice_amount', 'due_date', 'period_start', 'suspension_date', 'billing_paused',
+            'id', 'invoice', 'store_name', 'store_is_business', 'invoice_year', 'invoice_month', 'amount', 'invoice_amount', 'due_date', 'period_start', 'suspension_date', 'billing_paused',
             'transaction_id', 'destination', 'receipt_screenshot', 'status', 'rejection_reason', 
             'submitted_by', 'submitted_by_username', 'submitted_at', 
             'reviewed_by', 'reviewed_by_username', 'reviewed_at'

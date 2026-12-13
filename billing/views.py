@@ -3,7 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.utils import timezone
 from django.core.exceptions import ValidationError
-from django.db.models import Sum, Count, Avg, Q
+from django.db.models import Sum, Count, Avg, F, Q
 from datetime import timedelta
 from decimal import Decimal
 from stores.models import Store
@@ -30,8 +30,8 @@ class CommissionLedgerEntryViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser:
-            return CommissionLedgerEntry.objects.all()
-        return CommissionLedgerEntry.objects.filter(store__owner=user)
+            return CommissionLedgerEntry.objects.select_related('store__owner')
+        return CommissionLedgerEntry.objects.select_related('store__owner').filter(store__owner=user)
 
 class MonthlyInvoiceViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = MonthlyInvoiceSerializer
@@ -41,8 +41,8 @@ class MonthlyInvoiceViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser:
-            return MonthlyInvoice.objects.all()
-        return MonthlyInvoice.objects.filter(store__owner=user)
+            return MonthlyInvoice.objects.select_related('store__owner')
+        return MonthlyInvoice.objects.select_related('store__owner').filter(store__owner=user)
 
     @action(detail=False, methods=['get'])
     def current_month_preview(self, request):
@@ -84,7 +84,7 @@ class CommissionPaymentViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        queryset = CommissionPayment.objects.select_related('invoice__store', 'submitted_by')
+        queryset = CommissionPayment.objects.select_related('invoice__store__owner', 'submitted_by')
         if user.role not in ['ADMIN', 'SUPERUSER'] and not user.is_superuser:
             queryset = queryset.filter(invoice__store__owner=user)
         payment_status = self.request.query_params.get('status')
@@ -205,6 +205,7 @@ class PlatformBillingOverviewViewSet(viewsets.ViewSet):
             data.append({
                 'store_id': store.id,
                 'store_name': store.name,
+                'store_is_business': store.owner.is_business,
                 'owner_username': store.owner.username,
                 'is_active': store.is_active,
                 'billing_paused': store.billing_paused,
@@ -233,8 +234,9 @@ class PlatformBillingOverviewViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=['get'])
     def rankings(self, request):
+        stores = Store.objects.annotate(store_is_business=F('owner__is_business'))
         # 1. Most Sales (Top GPV)
-        top_sales = Store.objects.annotate(
+        top_sales = stores.annotate(
             sales_val=Sum('orders__total_amount', filter=Q(orders__state='COMPLETED'))
         ).filter(sales_val__gt=0).order_by('-sales_val')[:5]
 
@@ -243,11 +245,12 @@ class PlatformBillingOverviewViewSet(viewsets.ViewSet):
             sales_rankings.append({
                 'store_id': s.id,
                 'store_name': s.name,
+                'store_is_business': s.store_is_business,
                 'value': float(s.sales_val or 0)
             })
 
         # 2. Loved by Users (Highest Avg Rating)
-        loved_stores = Store.objects.annotate(
+        loved_stores = stores.annotate(
             avg_rating=Avg('reviews__rating'),
             rating_count=Count('reviews')
         ).filter(rating_count__gt=0).order_by('-avg_rating', '-rating_count')[:5]
@@ -257,13 +260,14 @@ class PlatformBillingOverviewViewSet(viewsets.ViewSet):
             loved_rankings.append({
                 'store_id': s.id,
                 'store_name': s.name,
+                'store_is_business': s.store_is_business,
                 'rating': float(s.avg_rating or 0),
                 'rating_count': s.rating_count
             })
 
         # 3. Lazy Stores (Low Completed Order Count, created at least 3 days ago)
         three_days_ago = timezone.now() - timedelta(days=3)
-        lazy_stores = Store.objects.filter(
+        lazy_stores = stores.filter(
             created_at__lte=three_days_ago
         ).annotate(
             order_cnt=Count('orders', filter=Q(orders__state='COMPLETED'))
@@ -274,12 +278,13 @@ class PlatformBillingOverviewViewSet(viewsets.ViewSet):
             lazy_rankings.append({
                 'store_id': s.id,
                 'store_name': s.name,
+                'store_is_business': s.store_is_business,
                 'value': s.order_cnt,
                 'created_at': s.created_at.date().isoformat()
             })
 
         # 4. Highest Transaction Count (Velocity)
-        top_orders = Store.objects.annotate(
+        top_orders = stores.annotate(
             order_cnt=Count('orders', filter=Q(orders__state='COMPLETED'))
         ).filter(order_cnt__gt=0).order_by('-order_cnt')[:5]
 
@@ -288,6 +293,7 @@ class PlatformBillingOverviewViewSet(viewsets.ViewSet):
             order_rankings.append({
                 'store_id': s.id,
                 'store_name': s.name,
+                'store_is_business': s.store_is_business,
                 'value': s.order_cnt
             })
 

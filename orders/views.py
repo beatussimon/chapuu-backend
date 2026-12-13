@@ -102,11 +102,11 @@ class OrderViewSet(viewsets.ModelViewSet):
             if self.action == 'list' and (self.request.query_params.get('is_locked') != 'true'
                                           or sales or self.request.query_params.get('history') == 'true'):
                 return Order.objects.none()
-            return Order.objects.select_related('customer', 'store').filter(
+            return Order.objects.select_related('customer', 'store__owner').filter(
                 Q(is_locked=True) | Q(delivery_code_attempts__gt=0)
             ).order_by('-created_at', '-pk')
         elif user.role == 'SELLER':
-            queryset = Order.objects.select_related('customer', 'store').filter(store__owner=user)
+            queryset = Order.objects.select_related('customer', 'store__owner').filter(store__owner=user)
             if self.action == 'list' and not sales:
                 if self.request.query_params.get('history') == 'true':
                     return queryset.none()
@@ -117,12 +117,12 @@ class OrderViewSet(viewsets.ModelViewSet):
                 queryset = queryset.filter(store_id=store_id)
             if self.request.query_params.get('history') == 'true':
                 return queryset.none()
-            return queryset.select_related('store', 'table', 'reservation').prefetch_related(
+            return queryset.select_related('store__owner', 'table', 'reservation').prefetch_related(
                 'items__product'
             ).order_by('created_at', 'pk')
         else:
             # Customers only see their own orders
-            queryset = Order.objects.select_related('review', 'customer', 'store').filter(customer=user).prefetch_related('item_reviews')
+            queryset = Order.objects.select_related('review', 'customer', 'store__owner').filter(customer=user).prefetch_related('item_reviews')
 
         queryset = queryset.select_related('table_settlement')
         # Apply strict store filter if provided (Mandatory for dashboard scoping)

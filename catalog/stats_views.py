@@ -86,6 +86,7 @@ def billboard_products(filters):
         Q(requires_inventory=False) | Q(stock__quantity__gte=1),
         Q(requires_kitchen=False) | ~Exists(unavailable_recipe),
     ).annotate(
+        store_is_business=F('store__owner__is_business'),
         prep_minutes=Coalesce(
             NullIf('estimated_prep_time_minutes', Value(0)),
             'store__kitchen_settings__default_prep_time_minutes',
@@ -142,6 +143,7 @@ def serialize_food_item(product, request):
         'name': product.name,
         'store_id': product.store_id,
         'store_name': product.store.name,
+        'store_is_business': product.store_is_business,
         'has_options': bool(product.options),
         'store_is_open': product.store.is_open,
         'price': str(product.price),
@@ -157,6 +159,7 @@ def serialize_food_item(product, request):
 
 def billboard_top_stores(stores, filters, request):
     stores = locate_queryset(stores, filters).annotate(
+        is_business=F('owner__is_business'),
         completed_orders=Count('orders', filter=Q(orders__state=Order.State.COMPLETED)),
     )
     if 'lat' in filters:
@@ -170,6 +173,7 @@ def billboard_top_stores(stores, filters, request):
         {
             'id': store.pk,
             'name': store.name,
+            'is_business': store.is_business,
             'location': store.location,
             'completed_orders': store.completed_orders,
             'distance_km': round(store.distance_km, 2) if store.distance_km is not None else None,

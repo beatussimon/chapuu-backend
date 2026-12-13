@@ -53,7 +53,7 @@ class ReservationViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        qs = Reservation.objects.defer('proof').select_related('store','table','customer','session','linked_order','settlement')
+        qs = Reservation.objects.defer('proof').select_related('store__owner','table','customer','session','linked_order','settlement')
         if user.role == 'SELLER':
             qs = qs.filter(store__in=managed(user))
         elif user.role == 'CUSTOMER':
@@ -90,7 +90,7 @@ class ReservationViewSet(viewsets.ReadOnlyModelViewSet):
                     'Add a payment number under Payment Methods before enabling reservations.')
             BookingPolicy.objects.update_or_create(store=store, defaults=form.validated_data)
         policy = BookingPolicy.objects.filter(store=store).first()
-        return Response(dict(name=store.name, hours=store.working_hours, payment_numbers=numbers,
+        return Response(dict(name=store.name, is_business=store.owner.is_business, hours=store.working_hours, payment_numbers=numbers,
                              tables=store.tables.filter(is_active=True).count(),
                              policy=Policy(policy).data if policy else None))
 

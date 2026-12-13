@@ -51,6 +51,25 @@ class BillboardCollectionTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         return response.data
 
+    def test_store_badges_follow_each_owner_across_product_discovery(self):
+        business = get_user_model().objects.create_user(username='brand', role='SELLER', is_business=True)
+        Store.objects.filter(pk=self.far.pk).update(owner=business)
+        self.client.force_authenticate(business)
+        business.favorite_products.add(self.quick, self.far_product)
+        preview = self.get()
+        stores = {row['id']: row['is_business'] for row in preview['top_stores']}
+        self.assertIs(stores[self.near.pk], False)
+        self.assertIs(stores[self.far.pk], True)
+        for items in (
+            preview['quick_bites'], preview['popular_dishes'], preview['highly_rated'],
+            self.client.get(reverse('universal-search'), {'q': 'rice'}).data['results']['products'],
+            self.client.get(reverse('product-related', args=[self.slow.pk])).data['results'],
+            self.client.get(reverse('product-list'), {'favorites': 1}).data,
+        ):
+            badges = {row['id']: row['store_is_business'] for row in items}
+            self.assertIs(badges[self.quick.pk], False)
+            self.assertIs(badges[self.far_product.pk], True)
+
     def test_related_pages_prefer_current_store_and_revalidate_availability(self):
         url = reverse('product-related', args=[self.slow.pk])
         match = Product.objects.create(store=self.near, name='Rice bowl', category=self.category, price=400)

@@ -94,7 +94,7 @@ class PlatformAnalyticsViewSet(viewsets.ViewSet):
         # 4. Store Performance Leaderboard
         store_leaderboard = list(
             completed_orders
-            .values(store_name=F('store__name'))
+            .values('store_id', store_name=F('store__name'), store_is_business=F('store__owner__is_business'))
             .annotate(
                 total_sales=Sum('total_amount'),
                 order_count=Count('id')

@@ -103,6 +103,7 @@ class OrderSerializer(serializers.ModelSerializer):
     review_details = serializers.SerializerMethodField()
     feedback = serializers.SerializerMethodField()
     store_name = serializers.CharField(source='store.name', read_only=True)
+    store_is_business = serializers.BooleanField(source='store.owner.is_business', read_only=True)
     store_image = serializers.ImageField(source='store.image', read_only=True)
     store_phone = serializers.CharField(source='store.contact_phone', read_only=True)
     store_latitude = serializers.DecimalField(source='store.latitude', read_only=True, max_digits=9, decimal_places=6)
@@ -114,7 +115,7 @@ class OrderSerializer(serializers.ModelSerializer):
     class Meta:
         model = Order
         fields = [
-            'id', 'settlement', 'store', 'store_name', 'store_image', 'store_phone', 'store_latitude', 'store_longitude', 'store_location', 'store_directions', 'customer', 'customer_name', 'customer_display_name', 'customer_contact', 'table', 'table_number', 'reservation', 'reservation_time', 'reservation_status', 'reservation_guest_count', 'state',
+            'id', 'settlement', 'store', 'store_name', 'store_is_business', 'store_image', 'store_phone', 'store_latitude', 'store_longitude', 'store_location', 'store_directions', 'customer', 'customer_name', 'customer_display_name', 'customer_contact', 'table', 'table_number', 'reservation', 'reservation_time', 'reservation_status', 'reservation_guest_count', 'state',
             'fulfillment_mode', 'customer_phone', 'delivery_location', 'delivery_latitude', 'delivery_longitude', 'delivery_directions', 'total_amount', 'discount_amount', 'discount_percent', 'expected_discount', 'pos_custom_items', 'delivery_fee', 'delivery_fee_status', 'created_at',
             'updated_at', 'scheduled_time', 'is_instant_payment', 'items', 'payment_message', 'payment_receipt', 'has_review', 'review_details', 'reviewed_products', 'feedback',
             'delivery_code', 'delivery_code_attempts', 'is_locked', 'is_suspicious', 'prep_time_option', 'scheduled_start_time',
@@ -528,11 +529,12 @@ class DeliveryItemSerializer(PublicOrderItemSerializer):
 
 class DeliveryOrderSerializer(serializers.ModelSerializer):
     store_name = serializers.CharField(source='store.name', read_only=True)
+    store_is_business = serializers.BooleanField(source='store.owner.is_business', read_only=True)
     items = DeliveryItemSerializer(many=True, read_only=True)
 
     class Meta:
         model = Order
-        fields = ['id', 'store', 'store_name', 'state', 'fulfillment_mode', 'items',
+        fields = ['id', 'store', 'store_name', 'store_is_business', 'state', 'fulfillment_mode', 'items',
                   'customer_phone', 'delivery_location', 'delivery_latitude',
                   'delivery_longitude', 'delivery_directions']
         read_only_fields = fields
@@ -540,7 +542,7 @@ class DeliveryOrderSerializer(serializers.ModelSerializer):
 
 class KitchenOrderSerializer(OrderSerializer):
     class Meta(OrderSerializer.Meta):
-        fields = ['id', 'store', 'store_name', 'state', 'fulfillment_mode', 'items', 'table_number',
+        fields = ['id', 'store', 'store_name', 'store_is_business', 'state', 'fulfillment_mode', 'items', 'table_number',
                   'pos_custom_items', 'created_at', 'updated_at', 'scheduled_time', 'scheduled_start_time',
                   'reservation_time', 'reservation_guest_count', 'reservation_status', 'is_locked',
                   'is_instant_payment', 'total_amount', 'customer_display_name']
@@ -550,7 +552,7 @@ class KitchenOrderSerializer(OrderSerializer):
 class MerchantReceiptSerializer(OrderSerializer):
     """Only the fields used for fulfillment and thermal receipts."""
     class Meta(OrderSerializer.Meta):
-        fields = ['id', 'store', 'store_name', 'store_phone', 'store_location', 'created_at',
+        fields = ['id', 'store', 'store_name', 'store_is_business', 'store_phone', 'store_location', 'created_at',
                   'table_number', 'customer_display_name', 'customer_phone', 'customer_contact',
                   'state', 'fulfillment_mode', 'items', 'pos_custom_items', 'total_amount',
                   'delivery_fee', 'discount_amount', 'discount_percent', 'settlement', 'delivery_location', 'delivery_directions']
@@ -559,10 +561,11 @@ class MerchantReceiptSerializer(OrderSerializer):
 
 class SupportOrderSerializer(serializers.ModelSerializer):
     store_name = serializers.CharField(source='store.name', read_only=True)
+    store_is_business = serializers.BooleanField(source='store.owner.is_business', read_only=True)
     customer_name = serializers.CharField(source='customer.username', read_only=True)
 
     class Meta:
         model = Order
-        fields = ['id', 'store', 'store_name', 'customer_name', 'fulfillment_mode', 'state',
+        fields = ['id', 'store', 'store_name', 'store_is_business', 'customer_name', 'fulfillment_mode', 'state',
                   'is_locked', 'delivery_code_attempts']
         read_only_fields = fields

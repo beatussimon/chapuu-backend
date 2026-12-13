@@ -89,7 +89,9 @@ class ProductViewSet(viewsets.ModelViewSet):
         if self.action == 'list' and 'favorites' in self.request.query_params:
             if not user.is_authenticated:
                 return queryset.none()
-            queryset = public_products().filter(favorited_by=user).annotate(store_name=F('store__name'))
+            queryset = public_products().filter(favorited_by=user).annotate(
+                store_name=F('store__name'), store_is_business=F('store__owner__is_business'),
+            )
         elif not user.is_authenticated:
             queryset = public_products()
         elif user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser:

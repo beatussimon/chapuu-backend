@@ -47,7 +47,7 @@ class Preferences(serializers.ModelSerializer):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def stores(request):
-    return Response(list(managed(request.user).order_by('name').values('id','name','store_type')))
+    return Response(list(managed(request.user).order_by('name').values('id','name','store_type', is_business=F('owner__is_business'))))
 
 
 @api_view(['GET', 'PUT'])
@@ -57,7 +57,7 @@ def display(request, pk):
     qs = managed(request.user) if editing and request.user.is_authenticated else Store.objects.filter(is_active=True, billing_paused=False)
     if editing and not request.user.is_authenticated:
         return Response(status=403)
-    store = get_object_or_404(qs, pk=pk)
+    store = get_object_or_404(qs.annotate(is_business=F('owner__is_business')), pk=pk)
     if editing:
         form = Preferences(data=request.data, context={'store':store})
         form.is_valid(raise_exception=True)
@@ -72,7 +72,7 @@ def display(request, pk):
     menu = [{'id':p.pk, 'name':p.name, 'price':str(p.price), 'image':p.image.url if p.image else '',
              'category_name':p.category.name if p.category else ''} for p in products]
     ads = Advertisement.objects.filter(Q(store=store) | Q(store=None), is_active=True).order_by('-pk')
-    return Response({'name':store.name, 'image':store.image.url if store.image else '',
+    return Response({'name':store.name, 'is_business':store.is_business, 'image':store.image.url if store.image else '',
                      'settings':Preferences(config).data, 'menu':menu,
                      'ads':[{'id':ad.pk,'title':ad.title,'media':ad.media.url,'global':not ad.store_id}
                             for ad in ads if ad.media]})
