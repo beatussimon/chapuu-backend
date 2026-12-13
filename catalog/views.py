@@ -1,6 +1,6 @@
 from django.db import transaction
 from rest_framework import viewsets, permissions, status
-from django.db.models import F, Q
+from django.db.models import Case, F, Q, When
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from PIL import Image
@@ -112,6 +112,25 @@ class ProductViewSet(viewsets.ModelViewSet):
             from catalog.stats_views import annotate_product_reviews
             return annotate_product_reviews(queryset.select_related('category', 'stock'))
         return queryset
+
+    @action(detail=True, methods=['get'])
+    def related(self, request, pk=None):
+        from catalog.stats_views import annotate_product_reviews, billboard_products
+
+        source = get_object_or_404(public_products().only('store_id', 'category_id'), pk=pk)
+        products = billboard_products({}).exclude(pk=source.pk)
+        # Use the seller's menu first, then favor matching categories across stores.
+        ranking = [Case(When(store_id=source.store_id, then=0), default=1)]
+        if source.category_id:
+            ranking.append(Case(When(category_id=source.category_id, then=0), default=1))
+        products = annotate_product_reviews(products).select_related('category', 'stock').annotate(
+            store_name=F('store__name'), store_is_open=F('store__is_open'),
+        ).order_by(*ranking, '-created_at', '-pk')
+        page = StandardPagination()
+        items = page.paginate_queryset(products, request, view=self)
+        response = page.get_paginated_response(self.get_serializer(items, many=True).data)
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
     @action(detail=True, methods=['put', 'delete'], permission_classes=[permissions.IsAuthenticated])
     def favorite(self, request, pk=None):

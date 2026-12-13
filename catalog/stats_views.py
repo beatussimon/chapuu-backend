@@ -196,7 +196,7 @@ class BillboardStatsViewSet(viewsets.ViewSet):
         preview = {
             key: [
                 serialize_food_item(product, request)
-                for product in collection_products(products, collection, filters)[:8]
+                for product in collection_products(products, collection, filters)[:10]
             ]
             for key, collection in (
                 ('quick_bites', 'quick'), ('popular_dishes', 'popular'), ('highly_rated', 'rated'),

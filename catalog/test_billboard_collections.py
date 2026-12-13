@@ -51,6 +51,20 @@ class BillboardCollectionTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         return response.data
 
+    def test_related_pages_prefer_current_store_and_revalidate_availability(self):
+        url = reverse('product-related', args=[self.slow.pk])
+        match = Product.objects.create(store=self.near, name='Rice bowl', category=self.category, price=400)
+        first = self.client.get(url, {'page_size': 2}).data
+        self.assertEqual([p['id'] for p in first['results']], [match.pk, self.quick.pk])
+        self.assertTrue(first['next'])
+        second = self.client.get(url, {'page_size': 2, 'page': 2}).data
+        self.assertEqual([p['id'] for p in second['results']], [self.far_product.pk, self.unrated.pk])
+        self.assertFalse(second['next'])
+        self.assertEqual(second['results'][0]['store_name'], self.far.name)
+        self.assertFalse(second['results'][0]['store_is_open'])
+        Product.objects.filter(pk=match.pk).update(is_active=False)
+        self.assertEqual(self.client.get(url).data['count'], 3)
+
     def test_review_data_matches_on_the_menu_in_search_and_on_product_details(self):
         menu_url = reverse('product-list')
         params = {'store': self.near.pk}
@@ -139,6 +153,7 @@ class BillboardCollectionTests(TestCase):
         ])
         with self.assertNumQueries(2):
             page = self.get(collection='popular', page_size=1000, sort='name')
+        self.assertEqual(len(self.get()['popular_dishes']), 10)
         self.assertEqual(page['count'], 64)
         self.assertEqual(len(page['results']), 48)
         self.assertIsNotNone(page['next'])
