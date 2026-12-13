@@ -321,7 +321,19 @@ class OrderSerializer(serializers.ModelSerializer):
                 max_prep = max((product.get_average_prep_time() for product in products.values()), default=0)
                 validated_data['scheduled_start_time'] = scheduled_time - timedelta(minutes=max_prep)
 
-            order = Order.objects.create(total_amount=total, **validated_data)
+            upload = validated_data.get("payment_receipt")
+            if upload:
+                from config.receipts import ReceiptUnavailable, confirm_receipt
+
+                size = upload.size
+                try:
+                    order = Order.objects.create(total_amount=total, **validated_data)
+                    confirm_receipt(order.payment_receipt, size)
+                except OSError:
+                    # Roll back the claim and inventory. Do not expose storage paths.
+                    raise ReceiptUnavailable() from None
+            else:
+                order = Order.objects.create(total_amount=total, **validated_data)
             OrderItem.objects.bulk_create([OrderItem(order=order, **item) for item in processed_items])
             return order
 

@@ -79,6 +79,46 @@ class CheckoutReplayTests(TestCase):
                 self.assertFalse(Order.objects.exists())
                 self.assertFalse(Payment.objects.exists())
 
+    def test_receipt_io_error_rolls_back_stock_and_allows_same_key_retry(self):
+        from unittest.mock import patch
+        from catalog.models import InventoryStock
+        self.item.requires_inventory = True
+        self.item.requires_kitchen = False
+        self.item.save()
+        stock, _ = InventoryStock.objects.update_or_create(product=self.item, defaults={"quantity": 2})
+        with patch("config.receipts.confirm_receipt", side_effect=OSError("private-path")):
+            reply = self.submit(1)
+        self.assertEqual(reply.status_code, 503)
+        self.assertNotIn("private-path", str(reply.data))
+        self.assertFalse(Order.objects.exists())
+        self.assertFalse(Payment.objects.exists())
+        self.assertFalse(CheckoutRequest.objects.exists())
+        stock.refresh_from_db()
+        self.assertEqual(stock.quantity, 2)
+        self.assertEqual(self.submit(1).status_code, 201)
+        self.assertEqual(self.submit(1).status_code, 200)
+        stock.refresh_from_db()
+        self.assertEqual(stock.quantity, 1)
+        self.assertEqual(Payment.objects.count(), 1)
+
+    def test_receipt_storage_flush_and_short_write(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from django.core.files.base import ContentFile
+        from django.core.files.storage import FileSystemStorage
+        from config.receipts import confirm_receipt
+
+        with tempfile.TemporaryDirectory() as root:
+            file = Order().payment_receipt
+            file.storage = FileSystemStorage(location=root)
+            file.save("synthetic.jpg", ContentFile(b"synthetic"), save=False)
+            with patch("config.receipts.os.fsync", wraps=os.fsync) as flush:
+                confirm_receipt(file, 9)
+                self.assertEqual(flush.call_count, 2 if hasattr(os, "O_DIRECTORY") else 1)
+            with self.assertRaises(OSError):
+                confirm_receipt(file, 10)
+
     def test_repeat_and_changed_cart(self):
         initial = self.submit(1)
         self.assertEqual(initial.status_code, 201, initial.data)
