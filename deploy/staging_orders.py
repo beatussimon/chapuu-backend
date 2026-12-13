@@ -37,12 +37,23 @@ if (db["HOST"], db["NAME"]) != ("pg", "shop") or not db["ENGINE"].endswith(
 url = "https://edge.test:8443"
 os.environ["REQUESTS_CA_BUNDLE"] = os_path
 headers = {"Host": "edge.test"}
-assert (
-    requests.get(
-        url + "/api/health/", headers=headers, timeout=5, allow_redirects=False
-    ).status_code
-    == 200
+health = requests.get(
+    url + "/api/health/", headers=headers, timeout=5, allow_redirects=False
 )
+assert health.status_code == 200
+assert [part.strip().lower() for part in health.headers.get(
+    "Strict-Transport-Security", ""
+).split(";")] == ["max-age=3600", "includesubdomains", "preload"], "Unexpected HSTS policy"
+for root in ("/api/", "/api/billing/"):
+    directory = requests.get(url + root, headers=headers, timeout=5, allow_redirects=False)
+    assert directory.status_code == 404, "Production API index must be disabled"
+catalog = requests.get(
+    url + "/api/categories/", headers={**headers, "Accept": "text/html, */*;q=0.8"},
+    timeout=5, allow_redirects=False,
+)
+assert catalog.status_code == 200
+assert catalog.headers["Content-Type"].split(";")[0] == "application/json"
+print("HTTPS policy and production JSON checks passed", flush=True)
 tag = uuid4().hex[:10]
 owner = User.objects.create_user(username=tag + "owner", role="SELLER")
 store = Store.objects.create(owner=owner, name="Synthetic " + tag)

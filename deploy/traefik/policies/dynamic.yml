@@ -29,3 +29,5 @@ http:
         contentTypeNosniff: true
         referrerPolicy: same-origin
         stsSeconds: 3600
+        stsIncludeSubdomains: true
+        stsPreload: true

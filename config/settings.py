@@ -287,6 +287,8 @@ LOGGING = {
 }
 
 if not DEBUG:
+    # Production clients consume JSON. The interactive API is for local development.
+    REST_FRAMEWORK['DEFAULT_RENDERER_CLASSES'] = ('rest_framework.renderers.JSONRenderer',)
     SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = SECURE_CONTENT_TYPE_NOSNIFF = True
     SECURE_HSTS_SECONDS = max(3600, SECURE_HSTS_SECONDS)
     SECURE_SSL_REDIRECT = True

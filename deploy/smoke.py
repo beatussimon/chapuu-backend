@@ -33,6 +33,12 @@ def check(host, path, expected, method="GET", headers=None):
         )
         h.close()
         return
+    policies = r.headers.get_all("Strict-Transport-Security", [])
+    assert len(policies) == 1, (host, path.split("?")[0], "Expected exactly one HSTS header")
+    directives = sorted(part.strip().lower() for part in policies[0].split(";"))
+    assert directives == ["includesubdomains", "max-age=3600", "preload"], (
+        host, path.split("?")[0], "Unexpected HSTS policy"
+    )
     body = r.read()
     h.close()
     return body
@@ -40,6 +46,8 @@ def check(host, path, expected, method="GET", headers=None):
 
 for host in ("chapuu.com", "www.chapuu.com"):
     check(host, "/api/health/", [200])
+    check(host, "/api/", [404])
+    check(host, "/api/billing/", [404])
     page = check(host, "/", [200])
     script = re.search(rb'<script[^>]+src="(/assets/[^"]+\.js)"', page)
     if script:

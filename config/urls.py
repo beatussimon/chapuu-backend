@@ -63,6 +63,7 @@ def health_check(request):
     return JsonResponse({'status': 'ok' if status_code == 200 else 'degraded', 'db': db_ok, 'redis': redis_ok}, status=status_code)
 
 router = DefaultRouter()
+router.include_root_view = settings.DEBUG
 router.register(r'products', ProductViewSet, basename='product')
 router.register(r'categories', CategoryViewSet, basename='category')
 router.register(r'inventory', InventoryStockViewSet, basename='inventory')

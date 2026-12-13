@@ -7,7 +7,7 @@ services:
     - --providers.docker=true
     - --providers.docker.exposedbydefault=false
     - --providers.docker.network=chapuu_network
-    - --providers.file.filename=/etc/traefik/dynamic.yml
+    - --providers.file.directory=/etc/traefik/policies
     - --providers.file.watch=true
     - --log.level=WARN
     - --accesslog=true
@@ -17,7 +17,8 @@ services:
     volumes:
     - /var/run/docker.sock:/var/run/docker.sock:ro
     - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
-    - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+    # Watch the directory so Git's atomic file replacement reaches Traefik.
+    - ./traefik/policies:/etc/traefik/policies:ro
     - ./traefik/letsencrypt:/letsencrypt
     - traefik_logs:/var/log/traefik
     networks:
@@ -108,6 +109,8 @@ services:
       CSRF_COOKIE_SECURE: 'True'
       SECURE_SSL_REDIRECT: 'True'
       SECURE_HSTS_SECONDS: '3600'
+      SECURE_HSTS_INCLUDE_SUBDOMAINS: 'True'
+      SECURE_HSTS_PRELOAD: 'True'
       SECURE_CONTENT_TYPE_NOSNIFF: 'True'
       HTTP_SLOTS: '3'
       DB_POOL_SIZE: '4'
@@ -168,6 +171,7 @@ services:
     - traefik.http.routers.backend-ws.tls.certresolver=letsencrypt
     - traefik.http.routers.backend-ws.priority=20
     - traefik.http.routers.backend-ws.service=backend
+    - traefik.http.routers.backend-ws.middlewares=security-headers@file
     logging:
       driver: json-file
       options:
@@ -265,6 +269,7 @@ services:
     - traefik.http.routers.static.entrypoints=websecure
     - traefik.http.routers.static.tls.certresolver=letsencrypt
     - traefik.http.routers.static.priority=30
+    - traefik.http.routers.static.middlewares=security-headers@file
     - traefik.http.services.static.loadbalancer.server.port=80
     logging:
       driver: json-file

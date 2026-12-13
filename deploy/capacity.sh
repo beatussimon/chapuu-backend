@@ -49,7 +49,7 @@ DB_POOL_SIZE=4
 EOF
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=edge.test \
   -addext subjectAltName=DNS:edge.test -keyout "$t/edge/test.key" -out "$t/edge/test.pem" 2>/dev/null
-cp "$here/traefik/dynamic.yml" "$t/edge/policy.yml"
+cp "$here/traefik/policies/dynamic.yml" "$t/edge/policy.yml"
 cp "$here/staging-routing.yml" "$t/edge/routing.yml"
 (cd chapuu-web-frontend && node scripts/test-receipts.cjs "$t")
 img=$1
@@ -122,7 +122,7 @@ run_trial() (
       --memory 512m --memory-swap 512m --cpus 2 \
       --cpuset-cpus=0,2 \
       --env-file "$t/env" -e HTTP_SLOTS=3 -e SESSION_COOKIE_SECURE=True -e CSRF_COOKIE_SECURE=True \
-      -e SECURE_SSL_REDIRECT=True -e SECURE_HSTS_SECONDS=3600 -e SECURE_CONTENT_TYPE_NOSNIFF=True \
+      -e SECURE_SSL_REDIRECT=True -e SECURE_HSTS_SECONDS=3600 -e SECURE_HSTS_INCLUDE_SUBDOMAINS=True -e SECURE_HSTS_PRELOAD=True -e SECURE_CONTENT_TYPE_NOSNIFF=True \
       --entrypoint uvicorn "$img" config.asgi:application --host 0.0.0.0 --port 8000 \
       --workers 2 --timeout-keep-alive 15 --no-access-log --log-level warning
   space_guard &

@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from billing.views import CommissionLedgerEntryViewSet, PlatformPaymentMethodViewSet
@@ -7,6 +8,7 @@ from billing.weekly import (
 )
 
 router = DefaultRouter()
+router.include_root_view = settings.DEBUG
 router.register('ledger', CommissionLedgerEntryViewSet, basename='commissionledgerentry')
 router.register('invoices', MonthlyInvoiceViewSet, basename='monthlyinvoice')
 router.register('payments', CommissionPaymentViewSet, basename='commissionpayment')
