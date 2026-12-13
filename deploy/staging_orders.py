@@ -218,9 +218,10 @@ if sys.argv[1] == "race":
     out = trial("Four stores on shared network", batch, {201: 32})
     for i, (store, product, stock) in enumerate(shops):
         verify(store, stock, 8, 4)
-        assert dict(
-            Order.objects.filter(store=store).values_list("customer_id", "id")
-        ) == {u.pk: a[2] for u, a in zip(users[18 + i : 50 : 4], out[i::4])}
+        committed = Order.objects.filter(store=store).values_list("customer_id", "public_id")
+        assert {buyer: str(key) for buyer, key in committed} == {
+            u.pk: a[2] for u, a in zip(users[18 + i : 50 : 4], out[i::4])
+        }
     assert (
         requests.get(
             url + "/api/health/", headers=headers, timeout=5, allow_redirects=False
