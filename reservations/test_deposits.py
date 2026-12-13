@@ -40,6 +40,26 @@ class BookingTests(TestCase):
         self.assertEqual(result.status_code,200,result.data)
         self.assertEqual(result.data['status'],'PENDING')
 
+    def test_receipt_bytes_and_limit(self):
+        self.book()
+        buf = BytesIO()
+        Image.new('RGB', (20, 20)).save(buf, 'PNG')
+        for size in (300001, 300000):
+            raw = buf.getvalue().ljust(size, b' ')
+            upload = SimpleUploadedFile('receipt.png', raw, content_type='image/png')
+            reply = self.client.post(self.base+'pay/', dict(reference='PAY42', receipt=upload))
+            self.booking.refresh_from_db()
+            if size > 300000:
+                self.assertEqual(reply.status_code, 400)
+                self.assertFalse(self.booking.proof)
+                self.assertFalse(self.booking.reference)
+            else:
+                self.assertEqual(reply.status_code, 200, reply.data)
+                self.assertEqual(bytes(self.booking.proof), raw)
+                proof = self.client.get(self.base+'receipt/')
+                self.assertEqual(proof['Content-Type'], 'image/png')
+                self.assertEqual(proof.content, raw)
+
     def verify(self):
         self.book()
         self.pay()

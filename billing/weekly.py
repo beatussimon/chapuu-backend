@@ -89,7 +89,13 @@ class Payments(views.CommissionPaymentViewSet):
         if any(self.request.data.get(key) != value for key, value in details.items()):
             raise ValidationError({'error': 'Payment details changed. Check the recipient before submitting.'})
         reconcile(invoice.store.owner_id)
-        serializer.save(invoice=invoice, destination=dict(id=method.pk, **details), submitted_by=self.request.user, status='PENDING', transaction_id=ref)
+        from config.receipts import ReceiptUnavailable, confirm_receipt
+        expected = serializer.validated_data['receipt_screenshot'].size
+        try:
+            serializer.save(invoice=invoice, destination=dict(id=method.pk, **details), submitted_by=self.request.user, status='PENDING', transaction_id=ref)
+            confirm_receipt(serializer.instance.receipt_screenshot, expected)
+        except OSError:
+            raise ReceiptUnavailable() from None
         invoice.status = 'PENDING_REVIEW'
         invoice.save(update_fields=['status'])
         live.invalidate([invoice.store.owner_id])

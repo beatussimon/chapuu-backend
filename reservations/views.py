@@ -1,8 +1,7 @@
 from datetime import timedelta
 from decimal import Decimal
-from io import BytesIO
 
-from PIL import Image, ImageOps
+from config.receipts import validate_receipt
 from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -166,16 +165,12 @@ class ReservationViewSet(viewsets.ReadOnlyModelViewSet):
         ref = serializers.CharField(max_length=120,min_length=3).run_validation(request.data.get('reference')).upper()
         require(not Reservation.objects.filter(store=b.store,reference=ref).exists(),'That payment reference was already used.')
         upload = serializers.ImageField().run_validation(request.FILES.get('receipt'))
-        require(upload.size <= 5*1024*1024 and upload.image.width*upload.image.height <= 25000000,
-                'Use a smaller receipt image (up to 5 MB).')
-        buf = BytesIO()
-        try:
-            with Image.open(upload) as image:
-                image.thumbnail((2000,2000))
-                ImageOps.exif_transpose(image).convert('RGB').save(buf,'JPEG',quality=90)
-        except (ValueError,OSError):
-            raise ValidationError({'error':'Upload a readable receipt.'})
-        b.reference, b.proof = ref, buf.getvalue()
+        validate_receipt(upload)
+        if upload.image.format not in ('JPEG', 'PNG', 'WEBP'):
+            raise ValidationError({'error': 'Choose a JPEG, PNG or WebP receipt.'})
+        # The browser already resized this. Preserve the reviewed bytes exactly.
+        upload.seek(0)
+        b.reference, b.proof = ref, upload.read()
         b.save(update_fields=['reference','proof'])
         notify(b, 'A deposit receipt is ready for review in Reservations and seating.', True)
         return Response(self.get_serializer(b).data)
@@ -184,7 +179,12 @@ class ReservationViewSet(viewsets.ReadOnlyModelViewSet):
     def receipt(self,request,pk=None):
         b = self.get_object()
         require(b.reference and b.proof,'No receipt submitted.')
-        return HttpResponse(bytes(b.proof), content_type='image/jpeg', headers={'Cache-Control':'private, no-store'})
+        data = bytes(b.proof)
+        # Existing deposits were stored as JPEG. New files may be lossless PNG.
+        mime = 'image/png' if data.startswith(b'\x89PNG') else (
+            'image/webp' if data.startswith(b'RIFF') else 'image/jpeg')
+        return HttpResponse(data, content_type=mime, headers={
+            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
 
     @action(detail=True,methods=['post'])
     @transaction.atomic

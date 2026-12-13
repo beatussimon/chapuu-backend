@@ -7,6 +7,7 @@ from django.db import connection, transaction
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
+from config.receipts import MAX_RECEIPT_BYTES, RECEIPT_TOO_LARGE
 from orders.models import CheckoutRequest
 
 
@@ -20,8 +21,8 @@ def fingerprint(request):
         data = {k: v for k, v in request.data.items() if k not in request.FILES}
     digest = sha256(json.dumps(data, sort_keys=True, separators=(',', ':')).encode())
     for name, upload in sorted(request.FILES.items()):
-        if upload.size > 5 * 1024 * 1024:
-            raise ValidationError({name: 'Choose an image up to 5 MiB.'})
+        if upload.size > MAX_RECEIPT_BYTES:
+            raise ValidationError({name: [RECEIPT_TOO_LARGE]})
         digest.update(name.encode())
         for chunk in upload.chunks():
             digest.update(chunk)

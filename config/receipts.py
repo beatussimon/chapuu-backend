@@ -5,9 +5,15 @@ from django.http import FileResponse, Http404
 from rest_framework.exceptions import APIException, ValidationError
 
 
+# Decimal KB, identical to the browser and native app. This cap applies to
+# each new file, not multipart overhead or previously stored documents.
+MAX_RECEIPT_BYTES = 300_000
+RECEIPT_TOO_LARGE = 'Receipt exceeds 300 KB. Update or refresh the app and choose the photo again.'
+
+
 def validate_receipt(upload):
-    if upload and upload.size > 5 * 1024 * 1024:
-        raise ValidationError('Choose an image up to 5 MiB.')
+    if upload and upload.size > MAX_RECEIPT_BYTES:
+        raise ValidationError(RECEIPT_TOO_LARGE)
     image = getattr(upload, 'image', None)
     if image and image.width * image.height > 20000000:
         raise ValidationError('Choose an image under 20 megapixels.')
