@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ product.name }} | Chapuu</title>
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Chapuu">
+  <meta property="og:title" content="{{ product.name }}">
+  <meta property="og:description" content="{{ product.store.name }} on Chapuu">
+  <meta property="og:url" content="{{ share_url }}">
+  <meta property="og:image" content="{{ image_url }}">
+  <meta property="og:image:alt" content="{{ product.name }}">
+  <link rel="canonical" href="{{ product_path }}">
+</head>
+<body>
+  <a href="{{ product_path }}">View {{ product.name }} from {{ product.store.name }} on Chapuu</a>
+  <script>window.location.replace("{{ product_path|escapejs }}")</script>
+</body>
+</html>

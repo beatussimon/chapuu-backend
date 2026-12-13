@@ -23,7 +23,7 @@ class IsSellerOrAdminForWrite(permissions.BasePermission):
             (request.user.role in ['SELLER', 'ADMIN', 'SUPERUSER'] or request.user.is_superuser)
         )
 
-from catalog.menu import public_menu
+from catalog.menu import public_menu, public_products
 
 class ProductViewSet(viewsets.ModelViewSet):
     """
@@ -88,10 +88,7 @@ class ProductViewSet(viewsets.ModelViewSet):
 
         # Isolate by Role
         if not user.is_authenticated:
-            queryset = Product.objects.filter(is_active=True, store__is_active=True, store__billing_paused=False).exclude(
-                Q(requires_inventory=True, requires_kitchen=False) &
-                (Q(stock__isnull=True) | Q(stock__quantity__lte=0))
-            )
+            queryset = public_products()
         elif user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser:
             pass # See all
         elif user.role == 'SELLER':
@@ -99,10 +96,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         elif user.role in ['CHEF', 'ACCOUNTANT', 'DELIVERY'] and user.employed_store:
             queryset = queryset.filter(store=user.employed_store)
         else:
-            queryset = Product.objects.filter(is_active=True, store__is_active=True, store__billing_paused=False).exclude(
-                Q(requires_inventory=True, requires_kitchen=False) &
-                (Q(stock__isnull=True) | Q(stock__quantity__lte=0))
-            )
+            queryset = public_products()
             
         store_id = self.request.query_params.get('store', None)
         category_id = self.request.query_params.get('category', None)

@@ -2,6 +2,7 @@
 from hashlib import sha256
 
 from django.core.cache import cache
+from django.db.models import Q
 from django.http import HttpResponseNotModified
 from django.utils.http import parse_etags
 from django.utils.timezone import get_current_timezone_name
@@ -12,6 +13,15 @@ from catalog.models import Product
 
 # Never share customer-specific data, order details or payment information here.
 FIELDS = tuple(field.attname for field in Product._meta.concrete_fields)
+
+
+def public_products():
+    return Product.objects.filter(
+        is_active=True, store__is_active=True, store__billing_paused=False,
+    ).exclude(
+        Q(requires_inventory=True, requires_kitchen=False) &
+        (Q(stock__isnull=True) | Q(stock__quantity__lte=0))
+    )
 
 
 def digest(value):

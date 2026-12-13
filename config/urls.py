@@ -27,6 +27,7 @@ from users.views import UserViewSet, CustomerRegistrationView, CurrentUserView, 
 from orders.views import OrderViewSet
 from stores import tv
 from catalog.stats_views import BillboardStatsViewSet
+from catalog.sharing import product_share, product_share_image
 from catalog.analytics_seller_views import SellerAnalyticsViewSet
 from catalog.analytics_platform_views import PlatformAnalyticsViewSet
 from stores.views import StoreViewSet, AdvertisementViewSet, CurrencyConfigViewSet, TableViewSet, NoticeViewSet, StorePaymentMethodViewSet, SystemSupportConfigViewSet, StoreGalleryImageViewSet, GlobalPaymentMethodViewSet, SellerApplicationViewSet
@@ -102,6 +103,8 @@ urlpatterns = [
     path('api/auth/users/me/', CurrentUserView.as_view(), name='current_user'),
     path('api/auth/users/me/favorites/', UserFavoritesView.as_view(), name='user_favorites'),
     path('api/auth/devices/', PushDeviceRegisterView.as_view(), name='auth_devices'),
+    path('api/p/<int:pk>/', product_share, name='product-share'),
+    path('api/p/<int:pk>/<slug:version>.jpg', product_share_image, name='product-share-image'),
     path('api/search/', UniversalSearchView.as_view(), name='universal-search'),
     path('api/search/trending/', TrendingSearchView.as_view(), name='trending-search'),
     path('api/health/', health_check, name='health'),
