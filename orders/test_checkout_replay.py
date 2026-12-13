@@ -59,11 +59,24 @@ class CheckoutReplayTests(TestCase):
             reply = submit_with_receipt(self.client, url, payload)
         self.assertEqual(reply.status_code, 201, reply.data)
         self.assertEqual(set(reply.data), {'id'})
+        self.assertEqual(sum('FROM "stores_store"' in q['sql'] for q in queries), 1)
         reads = [q for q in queries if 'FROM "catalog_product"' in q['sql']]
         self.assertEqual(len(reads), 1)
         self.assertEqual(Order.objects.get().total_amount, 600)
         self.assertEqual(Order.objects.get().items.count(), 6)
         self.assertEqual(Payment.objects.get().amount, 600)
+
+    def test_id_confirmation_revalidates_store_after_warmup(self):
+        url = reverse('order-list') + '?confirmation=id'
+        payload = {'store': self.store.pk, 'fulfillment_mode': 'TAKEAWAY',
+                   'payment_message': 'TEST-REFERENCE',
+                   'items': [{'product': self.item.pk, 'quantity': 1}]}
+        self.assertEqual(submit_with_receipt(self.client, url, payload).status_code, 201)
+        self.client.credentials(HTTP_IDEMPOTENCY_KEY='bb216743-6031-4ee3-8e14-4ec204debd58')
+        Store.objects.filter(pk=self.store.pk).update(billing_paused=True)
+        self.assertEqual(submit_with_receipt(self.client, url, payload).status_code, 400)
+        self.assertEqual(Order.objects.count(), 1)
+        self.assertEqual(Payment.objects.count(), 1)
 
     def test_id_only_checkout_rejects_unavailable_and_invalid_products(self):
         hidden = Product.objects.create(name='Hidden', store=self.store, price=100, is_active=False)

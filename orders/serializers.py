@@ -1,4 +1,6 @@
 import json
+from copy import deepcopy
+from functools import lru_cache
 from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
@@ -58,6 +60,28 @@ def checkout_rows(query):
     return list(query.model.objects.raw(sql + ' FOR SHARE', params))
 
 
+class CheckoutStoreField(serializers.Field):
+    """One store read inside the same transaction as the keyed checkout."""
+
+    def to_internal_value(self, value):
+        from stores.models import Store
+        pk = serializers.IntegerField(min_value=1, max_value=9223372036854775807).run_validation(value)
+        rows = checkout_rows(Store.objects.filter(pk=pk, is_active=True, billing_paused=False))
+        if not rows:
+            raise serializers.ValidationError("This store is not accepting orders.")
+        return rows[0]
+
+
+@lru_cache(maxsize=1)
+def checkout_field_templates():
+    # Only unbound field definitions, built without a user or a request.
+    # Clone on each request so validation state and querysets are independent.
+    template = OrderSerializer(context={"checkout_id_only": True})
+    fields = serializers.ModelSerializer.get_fields(template)
+    fields['store'] = CheckoutStoreField()
+    return fields
+
+
 class OrderSerializer(serializers.ModelSerializer):
     settlement = serializers.JSONField(source='table_settlement.breakdown', read_only=True, default=None)
 
@@ -94,6 +118,11 @@ class OrderSerializer(serializers.ModelSerializer):
             'delivery_code', 'delivery_code_attempts', 'is_locked', 'is_suspicious', 'reschedule_status', 'reschedule_rejection_reason', 'reschedule_count', 'reschedule_request_count', 'delivery_fee_status'
         ]
 
+
+    def get_fields(self):
+        if type(self) is OrderSerializer and self.context.get("checkout_id_only") and connection.in_atomic_block:
+            return deepcopy(checkout_field_templates())
+        return super().get_fields()
 
     def get_field_names(self, declared_fields, info):
         names = super().get_field_names(declared_fields, info)
@@ -250,7 +279,8 @@ class OrderSerializer(serializers.ModelSerializer):
         store = validated_data['store']
 
         with transaction.atomic(savepoint=False):
-            if not checkout_rows(type(store).objects.only("pk").filter(
+            already_locked = isinstance(self.fields.get("store"), CheckoutStoreField)
+            if not already_locked and not checkout_rows(type(store).objects.only("pk").filter(
                     pk=store.pk, is_active=True, billing_paused=False)):
                 raise serializers.ValidationError({"store": "This store is not accepting orders."})
             if validated_data.get('reservation'):
