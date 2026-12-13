@@ -1,3 +1,4 @@
+from django.db.models import Count
 from rest_framework import viewsets, permissions
 from rest_framework.pagination import PageNumberPagination
 from reviews.models import StoreReview
@@ -7,6 +8,21 @@ class StoreReviewPagination(PageNumberPagination):
     page_size = 5
     page_size_query_param = 'page_size'
     max_page_size = 50
+
+    def get_paginated_response(self, data):
+        response = super().get_paginated_response(data)
+        if self.page.number == 1 and ('product' in self.request.query_params or 'store' in self.request.query_params):
+            # Use the same filtered queryset as the list, before pagination.
+            # A review can join multiple order lines for the same product.
+            reviews = self.page.paginator.object_list
+            counts = reviews.order_by().values('rating').annotate(total=Count('pk', distinct=True))
+            stars = dict.fromkeys(range(1, 6), 0)
+            for row in counts:
+                if row['rating'] in stars:
+                    stars[row['rating']] = row['total']
+            response.data['star_counts'] = stars
+        return response
+
 
 class CustomerReviewAccess(permissions.BasePermission):
     def has_permission(self, request, view):

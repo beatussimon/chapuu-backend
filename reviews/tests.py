@@ -115,6 +115,17 @@ class StoreReviewAPITests(TestCase):
         StoreReview.objects.create(store=self.store, customer=self.customer, rating=4, comment="Nice.")
         StoreReview.objects.create(store=self.store, customer=self.customer, rating=3, comment="Average.")
 
+    def test_rating_breakdown_covers_all_pages_of_the_selected_store(self):
+        other = Store.objects.create(owner=self.owner, name='Other store')
+        StoreReview.objects.create(store=other, customer=self.customer, rating=1)
+        url = reverse('review-list')
+        first = self.client.get(url, {'store': self.store.pk}).data
+        self.assertEqual(len(first['results']), 5)
+        self.assertEqual(first['star_counts'], {5: 3, 4: 2, 3: 1, 2: 0, 1: 0})
+        second = self.client.get(url, {'store': self.store.pk, 'page': 2}).data
+        self.assertEqual(len(second['results']), 1)
+        self.assertNotIn('star_counts', second)
+
     def test_product_reviews_do_not_include_a_sibling_product_rating(self):
         from catalog.models import Product
         from orders.models import Order, OrderItem
@@ -124,12 +135,13 @@ class StoreReviewAPITests(TestCase):
         feedback = []
         for target in (dish, side, None):
             order = Order.objects.create(store=self.store, customer=self.customer, fulfillment_mode='TAKEAWAY')
-            for product in (dish, side):
+            for product in (dish, dish, side):
                 OrderItem.objects.create(order=order, product=product, quantity=1, unit_price=product.price)
             feedback.append(StoreReview.objects.create(store=self.store, order=order, customer=self.customer,
-                                                       product=target, rating=5, comment='Good'))
+                                                       product=target, rating=5 if target else 3, comment='Good'))
         response = self.client.get(reverse('review-list'), {'product': dish.pk})
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['star_counts'], {5: 1, 4: 0, 3: 1, 2: 0, 1: 0})
         self.assertEqual({review['id'] for review in response.data['results']}, {feedback[0].pk, feedback[2].pk})
 
     def test_store_reviews_stats_endpoint(self):
