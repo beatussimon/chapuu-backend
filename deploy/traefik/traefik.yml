@@ -21,6 +21,10 @@ entryPoints:
 
   websecure:
     address: ":443"
+    transport:
+      respondingTimeouts:
+        readTimeout: 25s
+        idleTimeout: 60s
     http:
       tls:
         certResolver: letsencrypt

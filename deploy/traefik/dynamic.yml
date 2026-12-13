@@ -1,5 +1,19 @@
 http:
   middlewares:
+    # Independent buckets for businesses sharing a single public address.
+    checkout-rate-limit:
+      rateLimit:
+        average: 240
+        burst: 220
+        period: 1m
+    checkout-inflight:
+      inFlightReq:
+        amount: 220
+    order-detail-rate-limit:
+      rateLimit:
+        average: 240
+        burst: 220
+        period: 1m
     api-rate-limit:
       rateLimit:
         average: 100

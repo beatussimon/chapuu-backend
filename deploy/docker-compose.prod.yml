@@ -27,7 +27,11 @@ services:
       options:
         max-size: 10m
         max-file: '3'
-    mem_limit: 80m
+    # Kernel socket buffers also count towards this limit during TLS uploads.
+    mem_limit: 256m
+    environment:
+      GOMAXPROCS: "2"
+      GOMEMLIMIT: 64MiB
     cpu_shares: 512
   db:
     image: postgres:16-alpine
@@ -91,7 +95,7 @@ services:
       options:
         max-size: 10m
         max-file: '3'
-    mem_limit: 176m
+    mem_limit: 144m
     cpu_shares: 512
   backend:
     restart: unless-stopped
@@ -142,6 +146,18 @@ services:
     - traefik.http.services.backend.loadbalancer.healthcheck.path=/api/health/
     - traefik.http.services.backend.loadbalancer.healthcheck.hostname=${TRAEFIK_DOMAIN}
     - traefik.http.services.backend.loadbalancer.healthcheck.interval=30s
+    - traefik.http.routers.checkout.rule=Host(`${TRAEFIK_DOMAIN}`, `www.${TRAEFIK_DOMAIN}`) && Path(`/api/orders/`) && Method(`POST`)
+    - traefik.http.routers.checkout.entrypoints=websecure
+    - traefik.http.routers.checkout.tls.certresolver=letsencrypt
+    - traefik.http.routers.checkout.priority=15
+    - traefik.http.routers.checkout.service=backend
+    - traefik.http.routers.checkout.middlewares=checkout-rate-limit@file,checkout-inflight@file,gzip-compress@file,security-headers@file
+    - traefik.http.routers.order-detail.rule=Host(`${TRAEFIK_DOMAIN}`, `www.${TRAEFIK_DOMAIN}`) && Path(`/api/orders/{id:[0-9]+}/`) && Method(`GET`)
+    - traefik.http.routers.order-detail.entrypoints=websecure
+    - traefik.http.routers.order-detail.tls.certresolver=letsencrypt
+    - traefik.http.routers.order-detail.priority=15
+    - traefik.http.routers.order-detail.service=backend
+    - traefik.http.routers.order-detail.middlewares=order-detail-rate-limit@file,gzip-compress@file,security-headers@file
     - traefik.http.routers.backend-ws.rule=Host(`${TRAEFIK_DOMAIN}`, `www.${TRAEFIK_DOMAIN}`) && PathPrefix(`/ws`)
     - traefik.http.routers.backend-ws.entrypoints=websecure
     - traefik.http.routers.backend-ws.tls.certresolver=letsencrypt
@@ -224,7 +240,7 @@ services:
         max-file: '3'
     image: chapuu-backend:${BACKEND_REV:?Specify BACKEND_REV}
     pull_policy: never
-    mem_limit: 112m
+    mem_limit: 144m
     security_opt:
     - no-new-privileges:true
     cpu_shares: 128
@@ -272,7 +288,7 @@ services:
         max-file: '3'
     image: chapuu-web:${WEB_REV:?Specify WEB_REV}
     pull_policy: never
-    mem_limit: 48m
+    mem_limit: 32m
     security_opt:
     - no-new-privileges:true
     cpu_shares: 256
@@ -291,7 +307,7 @@ services:
     - allkeys-lru
     networks:
     - chapuu_network
-    mem_limit: 80m
+    mem_limit: 64m
     healthcheck:
       test:
       - CMD

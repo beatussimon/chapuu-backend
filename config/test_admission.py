@@ -27,3 +27,24 @@ class AdmissionTests(SimpleTestCase):
         gate.slots.release()
         await gate({}, None, send)
         self.assertEqual(seen, [503, 200, 200])
+
+    async def test_checkout_backlog_leaves_capacity_for_other_routes(self):
+        statuses = []
+
+        async def send(message):
+            if 'status' in message:
+                statuses.append(message['status'])
+
+        async def app(scope, receive, send):
+            await send({'status': 200})
+
+        gate = Admission(app, 2, timeout=0.01)
+        checkout = {'path': '/api/orders/', 'method': 'POST'}
+        await gate.orders.acquire()
+        await gate(checkout, None, send)
+        await gate({'path': '/api/orders/', 'method': 'GET'}, None, send)
+        await gate({'path': '/api/health/'}, None, send)
+        gate.orders.release()
+        await gate(checkout, None, send)
+        self.assertEqual(statuses, [503, 200, 200, 200])
+        self.assertEqual(gate.waiting, 0)

@@ -65,8 +65,9 @@ dc exec -T backend python manage.py migrate --check
 dc up -d --no-build --pull never --wait --wait-timeout 150
 dc exec -T backend python manage.py check --deploy
 dc exec -T backend curl -fsS --max-time 10 http://localhost:8000/api/health/ >/dev/null
-curl --fail --silent --show-error --max-time 15 --retry 3 https://chapuu.com/api/health/ | grep -Eq '"status":[ ]*"ok"'
-curl --fail --silent --show-error --max-time 15 https://chapuu.com/ >/dev/null
+curl --resolve chapuu.com:443:127.0.0.1 --fail --silent --show-error --max-time 15 --retry 3 https://chapuu.com/api/health/ | grep -Eq '"status":[ ]*"ok"'
+curl --resolve chapuu.com:443:127.0.0.1 --fail --silent --show-error --max-time 15 https://chapuu.com/ >/dev/null
+curl --resolve www.chapuu.com:443:127.0.0.1 --fail --silent --show-error --max-time 15 https://www.chapuu.com/api/health/ >/dev/null
 dc exec -T celery_worker celery -A config inspect ping --timeout=8 | grep pong >/dev/null
 printf 'BACKEND_REV=%s\nWEB_REV=%s\n' "$1" "$2" >"$HOME/.chapuu-current.next"
 mv "$HOME/.chapuu-current.next" "$HOME/.chapuu-current"

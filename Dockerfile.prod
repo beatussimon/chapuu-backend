@@ -24,7 +24,7 @@ RUN useradd --create-home appuser
 COPY . .
 
 # Ensure entrypoint is executable and set ownership
-RUN chmod +x entrypoint.sh && chown -R appuser:appuser /app
+RUN mkdir -p /app/media /app/staticfiles && chmod +x entrypoint.sh && chown -R appuser:appuser /app
 
 USER appuser
 
