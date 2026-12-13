@@ -4,6 +4,14 @@ from django.contrib.auth import get_user_model
 User = get_user_model()
 
 class UserSerializer(serializers.ModelSerializer):
+    favorite_products = serializers.SerializerMethodField()
+
+    def get_favorite_products(self, obj):
+        request = self.context.get('request')
+        if not request or request.user != obj:
+            return []
+        return list(obj.favorite_products.values_list('pk', flat=True))
+
     billing_paused = serializers.SerializerMethodField()
 
     def get_billing_paused(self, obj):
@@ -16,8 +24,8 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ('id', 'billing_paused', 'is_active', 'username', 'password', 'role', 'phone_number', 'employed_store', 'loyalty_points', 
-                  'first_name', 'last_name', 'email', 'accepted_liability_policy', 'policy_accepted_at', 'profile_picture', 'favorite_stores')
-        read_only_fields = ('loyalty_points', 'policy_accepted_at', 'favorite_stores')
+                  'first_name', 'last_name', 'email', 'accepted_liability_policy', 'policy_accepted_at', 'profile_picture', 'favorite_stores', 'favorite_products')
+        read_only_fields = ('loyalty_points', 'policy_accepted_at', 'favorite_stores', 'favorite_products')
 
     def validate(self, attrs):
         # Enforce required fields strictly on creation (Signup)

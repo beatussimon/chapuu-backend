@@ -24,6 +24,7 @@ class User(AbstractUser):
     employed_store = models.ForeignKey('stores.Store', on_delete=models.SET_NULL, null=True, blank=True, related_name='employees')
 
     # Saved/Favorited stores
+    favorite_products = models.ManyToManyField('catalog.Product', related_name='favorited_by', blank=True)
     favorite_stores = models.ManyToManyField('stores.Store', related_name='favorited_by', blank=True)
 
     def save(self, *args, **kwargs):

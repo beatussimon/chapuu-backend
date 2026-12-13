@@ -1,6 +1,6 @@
 from django.db import transaction
 from rest_framework import viewsets, permissions, status
-from django.db.models import Q
+from django.db.models import F, Q
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from PIL import Image
@@ -86,8 +86,11 @@ class ProductViewSet(viewsets.ModelViewSet):
         user = self.request.user
         queryset = Product.objects.all()
 
-        # Isolate by Role
-        if not user.is_authenticated:
+        if self.action == 'list' and 'favorites' in self.request.query_params:
+            if not user.is_authenticated:
+                return queryset.none()
+            queryset = public_products().filter(favorited_by=user).annotate(store_name=F('store__name'))
+        elif not user.is_authenticated:
             queryset = public_products()
         elif user.role in ['ADMIN', 'SUPERUSER'] or user.is_superuser:
             pass # See all
@@ -109,6 +112,17 @@ class ProductViewSet(viewsets.ModelViewSet):
             from catalog.stats_views import annotate_product_reviews
             return annotate_product_reviews(queryset.select_related('category', 'stock'))
         return queryset
+
+    @action(detail=True, methods=['put', 'delete'], permission_classes=[permissions.IsAuthenticated])
+    def favorite(self, request, pk=None):
+        saved = request.user.favorite_products
+        if not pk.isascii() or not pk.isdecimal() or len(pk) > 19 or int(pk) > 9223372036854775807:
+            raise Http404
+        if request.method == 'DELETE':
+            saved.remove(pk)
+        else:
+            saved.add(get_object_or_404(public_products(), pk=pk))
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

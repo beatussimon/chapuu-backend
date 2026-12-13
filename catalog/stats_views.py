@@ -67,13 +67,7 @@ def locate_queryset(queryset, filters, prefix=''):
 
 
 def annotate_product_reviews(products):
-    # Match the reviews endpoint. An order review counts once per product,
-    # including orders with several variations of the same product.
-    orders = OrderItem.objects.filter(product_id=OuterRef(OuterRef('pk'))).values('order_id')
-    reviews = StoreReview.objects.filter(
-        Q(product_id=OuterRef('pk')) |
-        Q(product__isnull=True, order_id__in=Subquery(orders))
-    ).order_by().annotate(group=Value(1)).values('group').annotate(
+    reviews = StoreReview.objects.filter(product_id=OuterRef('pk')).order_by().annotate(group=Value(1)).values('group').annotate(
         mean=Avg('rating'), votes=Count('pk'),
     )
     return products.annotate(

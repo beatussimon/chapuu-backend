@@ -93,6 +93,7 @@ class OrderSerializer(serializers.ModelSerializer):
     reservation_time = serializers.SerializerMethodField()
     reservation_status = serializers.SerializerMethodField()
     reservation_guest_count = serializers.SerializerMethodField()
+    reviewed_products = serializers.SerializerMethodField()
     has_review = serializers.SerializerMethodField()
     review_details = serializers.SerializerMethodField()
     store_name = serializers.CharField(source='store.name', read_only=True)
@@ -109,7 +110,7 @@ class OrderSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'settlement', 'store', 'store_name', 'store_image', 'store_phone', 'store_latitude', 'store_longitude', 'store_location', 'store_directions', 'customer', 'customer_name', 'customer_display_name', 'customer_contact', 'table', 'table_number', 'reservation', 'reservation_time', 'reservation_status', 'reservation_guest_count', 'state',
             'fulfillment_mode', 'customer_phone', 'delivery_location', 'delivery_latitude', 'delivery_longitude', 'delivery_directions', 'total_amount', 'discount_amount', 'pos_custom_items', 'delivery_fee', 'delivery_fee_status', 'created_at',
-            'updated_at', 'scheduled_time', 'is_instant_payment', 'items', 'payment_message', 'payment_receipt', 'has_review', 'review_details',
+            'updated_at', 'scheduled_time', 'is_instant_payment', 'items', 'payment_message', 'payment_receipt', 'has_review', 'review_details', 'reviewed_products',
             'delivery_code', 'delivery_code_attempts', 'is_locked', 'is_suspicious', 'prep_time_option', 'scheduled_start_time',
             'reschedule_requested_time', 'reschedule_requested_start_time', 'reschedule_status', 'reschedule_rejection_reason', 'reschedule_count', 'reschedule_request_count', 'reschedule_requests'
         ]
@@ -156,8 +157,19 @@ class OrderSerializer(serializers.ModelSerializer):
             return obj.customer.phone_number
         return None
 
+    def get_reviewed_products(self, obj):
+        if obj.state != 'COMPLETED':
+            return []
+        ids = {review.product_id for review in obj.item_reviews.all() if review.product_id}
+        if hasattr(obj, 'review') and obj.review.product_id:
+            ids.add(obj.review.product_id)
+        return sorted(ids)
+
     def get_has_review(self, obj):
-        return hasattr(obj, 'review')
+        if obj.state != 'COMPLETED':
+            return False
+        reviewed = self.get_reviewed_products(obj)
+        return all(item.product_id in reviewed for item in obj.items.all())
 
     def get_reservation_time(self, obj):
         if obj.reservation:

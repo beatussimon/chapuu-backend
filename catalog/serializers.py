@@ -5,6 +5,7 @@ from catalog.options import validate_product_options
 from catalog.thumbnails import product_thumbnail_url
 
 class ProductSerializer(serializers.ModelSerializer):
+    store_name = serializers.CharField(read_only=True)
     avg_rating = serializers.FloatField(read_only=True, allow_null=True)
     review_count = serializers.IntegerField(read_only=True, default=0)
     category_name = serializers.SerializerMethodField()
@@ -18,7 +19,7 @@ class ProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = [
-            'id', 'store', 'store_id', 'category', 'category_name', 'name', 'description',
+            'id', 'store', 'store_id', 'store_name', 'category', 'category_name', 'name', 'description',
             'price', 'image', 'image_url', 'thumbnail_url', 'image2', 'image2_url', 'requires_inventory', 'requires_kitchen',
             'estimated_prep_time_minutes', 'options', 'is_active', 'created_at',
             'stock_quantity', 'computed_is_available', 'avg_rating', 'review_count'

@@ -36,7 +36,7 @@ class BillboardCollectionTests(TestCase):
         completed = Order.objects.create(store=cls.near, state=Order.State.COMPLETED)
         for quantity in (1, 3):
             OrderItem.objects.create(order=completed, product=cls.quick, quantity=quantity, unit_price=7000)
-        StoreReview.objects.create(store=cls.near, order=completed, rating=5)
+        StoreReview.objects.create(store=cls.near, order=completed, product=cls.quick, rating=5)
         StoreReview.objects.create(store=cls.near, product=cls.slow, rating=3)
         StoreReview.objects.create(store=cls.far, product=cls.far_product, rating=5)
         cancelled = Order.objects.create(store=cls.near, state=Order.State.CANCELLED)

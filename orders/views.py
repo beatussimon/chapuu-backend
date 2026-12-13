@@ -122,7 +122,7 @@ class OrderViewSet(viewsets.ModelViewSet):
             ).order_by('created_at', 'pk')
         else:
             # Customers only see their own orders
-            queryset = Order.objects.select_related('review', 'customer', 'store').filter(customer=user)
+            queryset = Order.objects.select_related('review', 'customer', 'store').filter(customer=user).prefetch_related('item_reviews')
 
         queryset = queryset.select_related('table_settlement')
         # Apply strict store filter if provided (Mandatory for dashboard scoping)

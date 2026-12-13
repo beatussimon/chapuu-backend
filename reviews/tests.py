@@ -28,8 +28,18 @@ class StoreReviewSerializerTestCase(TestCase):
         client = APIClient()
         client.force_authenticate(self.customer)
         payload = dict(store=self.store.pk, order=order.pk, rating=4, comment='Fresh')
-        created = client.post('/api/reviews/', payload)
-        self.assertEqual(created.status_code, 201, created.data)
+        from catalog.models import Product
+        from orders.models import OrderItem
+        self.assertEqual(client.post('/api/reviews/', payload).status_code, 400)
+        for name in ('Rice', 'Beans'):
+            product = Product.objects.create(store=self.store, name=name, price=1500)
+            payload['product'] = product.pk
+            self.assertEqual(client.post('/api/reviews/', payload).status_code, 400)
+            OrderItem.objects.create(order=order, product=product, quantity=1, unit_price=1500)
+            created = client.post('/api/reviews/', payload)
+            self.assertEqual(created.status_code, 201, created.data)
+            self.assertEqual(client.post('/api/reviews/', payload).status_code, 400)
+        self.assertEqual(order.item_reviews.count(), 2)
         client.force_authenticate(None)
         review = client.get('/api/reviews/').data['results'][0]
         self.assertEqual(review['comment'], 'Fresh')
@@ -141,8 +151,8 @@ class StoreReviewAPITests(TestCase):
                                                        product=target, rating=5 if target else 3, comment='Good'))
         response = self.client.get(reverse('review-list'), {'product': dish.pk})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['star_counts'], {5: 1, 4: 0, 3: 1, 2: 0, 1: 0})
-        self.assertEqual({review['id'] for review in response.data['results']}, {feedback[0].pk, feedback[2].pk})
+        self.assertEqual(response.data['star_counts'], {5: 1, 4: 0, 3: 0, 2: 0, 1: 0})
+        self.assertEqual({review['id'] for review in response.data['results']}, {feedback[0].pk})
 
     def test_store_reviews_stats_endpoint(self):
         url = reverse('store-reviews', kwargs={'pk': self.store.id})

@@ -13,7 +13,6 @@ class StoreReviewPagination(PageNumberPagination):
         response = super().get_paginated_response(data)
         if self.page.number == 1 and ('product' in self.request.query_params or 'store' in self.request.query_params):
             # Use the same filtered queryset as the list, before pagination.
-            # A review can join multiple order lines for the same product.
             reviews = self.page.paginator.object_list
             counts = reviews.order_by().values('rating').annotate(total=Count('pk', distinct=True))
             stars = dict.fromkeys(range(1, 6), 0)
@@ -40,16 +39,12 @@ class StoreReviewViewSet(viewsets.ModelViewSet):
     pagination_class = StoreReviewPagination
 
     def get_queryset(self):
-        from django.db.models import Q
         product_id = self.request.query_params.get('product', None)
         store_id = self.request.query_params.get('store', None)
         
         queryset = StoreReview.objects.all()
         if product_id is not None:
-            queryset = queryset.filter(
-                Q(product_id=product_id) |
-                Q(product__isnull=True, order__items__product_id=product_id)
-            ).distinct()
+            queryset = queryset.filter(product_id=product_id)
         elif store_id is not None:
             queryset = queryset.filter(store__id=store_id)
             

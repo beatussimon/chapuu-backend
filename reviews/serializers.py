@@ -19,6 +19,9 @@ class StoreReviewSerializer(serializers.ModelSerializer):
         if request and request.method == 'POST':
             from orders.models import Order
             fields['order'].queryset = Order.objects.filter(customer=request.user, state='COMPLETED')
+            fields['order'].validators = []  # Legacy order was one-to-one.
+            fields['product'].required = True
+            fields['product'].allow_null = False
             fields['order'].required = True
             fields['order'].allow_null = False
         return fields
@@ -32,9 +35,21 @@ class StoreReviewSerializer(serializers.ModelSerializer):
         if order and not self.instance:
             if order.store_id != attrs['store'].pk:
                 raise serializers.ValidationError({'store': 'Choose the store from this order.'})
-            if attrs.get('product') and not order.items.filter(product=attrs['product']).exists():
+            product = attrs.get('product')
+            if not product or product.store_id != order.store_id or not order.items.filter(product=product).exists():
                 raise serializers.ValidationError({'product': 'Choose an item from this order.'})
+            if StoreReview.objects.filter(order=order, product=product).exists():
+                raise serializers.ValidationError({'product': 'Already reviewed.'})
         return attrs
+
+    def create(self, validated_data):
+        order = validated_data.pop('order')
+        review, created = StoreReview.objects.get_or_create(
+            item_order=order, product=validated_data.pop('product'), defaults=validated_data,
+        )
+        if not created:
+            raise serializers.ValidationError({'product': 'Already reviewed.'})
+        return review
 
     def validate_comment(self, value):
         if not value or not value.strip():

@@ -30,6 +30,24 @@ class LiveMenuTests(TestCase):
         self.stock, _ = InventoryStock.objects.update_or_create(
             product=self.item, defaults={'quantity': 3})
 
+    def test_product_favorites_are_private_and_follow_stock(self):
+        url = reverse('product-favorite', args=[self.item.pk])
+        listing = reverse('product-list')
+        self.assertIn(self.client.put(url).status_code, (401, 403))
+        self.client.force_authenticate(self.buyer)
+        for _ in range(2):
+            self.assertEqual(self.client.put(url).status_code, 204)
+        saved = self.client.get(listing, {'favorites': 1}).data
+        self.assertEqual([item['store_name'] for item in saved], ['Cafe'])
+        self.assertFalse(self.buyer.favorite_stores.exists())
+        self.client.force_authenticate(self.seller)
+        self.assertEqual(self.client.get(listing, {'favorites': 1}).data, [])
+        self.client.force_authenticate(self.buyer)
+        InventoryStock.objects.filter(pk=self.stock.pk).update(quantity=0)
+        self.assertEqual(self.client.get(listing, {'favorites': 1}).data, [])
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertFalse(self.buyer.favorite_products.exists())
+
     def menu(self, **headers):
         return self.client.get(reverse('product-list'), {'store': self.store.pk}, **headers)
 
