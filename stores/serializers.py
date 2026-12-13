@@ -135,7 +135,7 @@ class StoreSerializer(serializers.ModelSerializer):
     class Meta:
         model = Store
         fields = [
-            'id', 'owner', 'owner_username', 'is_business', 'name', 'store_type', 'location', 'latitude', 'longitude', 'directions',
+            'id', 'owner', 'owner_username', 'is_business', 'business_paused', 'main_store', 'name', 'store_type', 'location', 'latitude', 'longitude', 'directions',
             'discount_percent', 'discount_minimum',
             'requires_table_for_dine_in', 'contact_phone', 'accepts_reservations',
             'contact_email', 'image', 'image_url', 'is_active', 'is_open', 'working_hours', 

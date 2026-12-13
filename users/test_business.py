@@ -39,11 +39,11 @@ class BusinessTests(APITestCase):
         self.assertIsNone(self.other.branch_admin_for)
         self.assertEqual(self.client.get('/api/business/').status_code, 403)
         self.client.force_authenticate(User.objects.create(username='admin', role='ADMIN'))
-        self.assertEqual(self.client.post(url).status_code, 200)
+        self.assertEqual(self.client.post(url).status_code, 400)
         self.assertEqual(self.client.post(f'/api/users/{self.team.pk}/upgrade-business/').status_code, 400)
         self.other.refresh_from_db()
         self.assertEqual(self.other.role, 'SELLER')
-        self.assertTrue(self.other.is_business)
+        self.assertFalse(self.other.is_business)
 
     def test_new_branch_is_owned_and_closed(self):
         data = {'name': 'East', 'location': 'D', 'owner': self.other.pk, 'is_open': True}
@@ -139,7 +139,8 @@ class BusinessTests(APITestCase):
         self.client.force_authenticate(User.objects.create(username='platform', role='ADMIN'))
         target = f'/api/stores/{self.a.pk}/'
         self.assertEqual(self.client.patch(target, {'owner': self.other.pk}).status_code, 400)
-        self.client.post(f'/api/users/{self.other.pk}/upgrade-business/')
+        self.other.is_business = True
+        self.other.save(update_fields=['is_business'])
         self.assertEqual(self.client.patch(target, {'owner': self.other.pk}).status_code, 200)
         self.manager.refresh_from_db()
         self.assertIsNone(self.manager.branch_admin_for)

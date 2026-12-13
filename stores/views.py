@@ -12,6 +12,7 @@ from django.db import transaction
 
 User = get_user_model()
 from stores.services import KitchenEngine
+from stores.branches import branch_title, location_fields
 from reviews.models import StoreReview
 from reviews.serializers import StoreReviewSerializer
 from config.pagination import LargePagination, StandardPagination
@@ -530,14 +531,19 @@ class StoreViewSet(viewsets.ModelViewSet):
         owner = User.objects.select_for_update().get(pk=serializer.validated_data['owner'].pk)
         if not owner.is_business and Store.objects.filter(owner=owner).exists():
             raise ValidationError({'owner': 'Upgrade this seller to Business before adding locations.'})
-        store = serializer.save(owner=owner)
+        store = serializer.save(owner=owner, **location_fields(owner, serializer.validated_data['name']))
         KitchenSettings.objects.get_or_create(store=store)
 
     @transaction.atomic
     def perform_update(self, serializer):
         from rest_framework.exceptions import PermissionDenied, ValidationError
         user = self.request.user
-        store = serializer.instance
+        store = Store.objects.select_for_update().get(pk=serializer.instance.pk)
+        serializer.instance = store
+        if store.business_paused:
+            raise ValidationError({'detail': 'This location is paused until the owner restores Business.'})
+        if store.main_store_id and not store.owner.is_business and serializer.validated_data.get('is_active'):
+            raise ValidationError({'detail': 'Restore Business before activating this branch.'})
         if user.role not in ('ADMIN', 'SUPERUSER') and not user.is_superuser:
             if user.role != 'SELLER' or store.owner_id != user.pk:
                 raise PermissionDenied()
@@ -546,12 +552,30 @@ class StoreViewSet(viewsets.ModelViewSet):
             ):
                 raise PermissionDenied('Only administrators can change ownership or activation.')
         owner = serializer.validated_data.get('owner')
+        fields = {}
         if owner and owner.pk != store.owner_id:
+            if store.branches.exists():
+                raise ValidationError({'owner': 'Transfer branches before moving their main location.'})
             owner = User.objects.select_for_update().get(pk=owner.pk)
             if not owner.is_business and owner.stores.exists():
                 raise ValidationError({'owner': 'Upgrade this seller to Business before transferring locations.'})
             User.objects.filter(branch_admin_for=store).update(branch_admin_for=None)
-        serializer.save()
+            fields = location_fields(owner, serializer.validated_data.get('name', store.name)) or {'main_store': None}
+        elif store.main_store_id and 'name' in serializer.validated_data and serializer.validated_data['name'] != store.name:
+            fields['name'] = branch_title(store.main_store, serializer.validated_data['name'])
+            if store.owner.stores.exclude(pk=store.pk).filter(name__iexact=fields['name']).exists():
+                raise ValidationError({'name': 'A branch with this name already exists.'})
+        elif serializer.validated_data.get('name', store.name) != store.name:
+            from stores.branches import brand_name
+            for child in store.branches.select_for_update():
+                old = brand_name(store.name) + ' - '
+                if child.name.startswith(old):
+                    title = brand_name(serializer.validated_data['name']) + ' - ' + child.name[len(old):]
+                    if len(title) > 255:
+                        raise ValidationError({'name': 'This name would be too long for a branch.'})
+                    child.name = title
+                    child.save(update_fields=['name'])
+        serializer.save(**fields)
 
     def perform_destroy(self, instance):
         from rest_framework.exceptions import PermissionDenied
@@ -600,6 +624,8 @@ class StoreViewSet(viewsets.ModelViewSet):
             
         elif user.role in ('CHEF', 'ACCOUNTANT', 'DELIVERY'):
             store = user.employed_store
+            if store and store.business_paused:
+                store = None
 
         # 4. Fallback for staff with no employed_store (Return 404 to avoid data leak)
         if not store and user.role in ['CHEF', 'ACCOUNTANT', 'DELIVERY']:
@@ -916,10 +942,10 @@ class SellerApplicationViewSet(viewsets.ModelViewSet):
         applicant = User.objects.select_for_update().get(pk=app.applicant_id)
         if not applicant.is_business and applicant.stores.exists():
             return Response({'error': 'Upgrade this seller to Business before adding locations.'}, status=400)
+        fields = location_fields(applicant, app.store_name) or {'name': app.store_name, 'store_type': app.store_type}
         store = Store.objects.create(
             owner=applicant,
-            name=app.store_name,
-            store_type=app.store_type,
+            **fields,
             location=app.location,
             latitude=app.latitude,
             longitude=app.longitude,

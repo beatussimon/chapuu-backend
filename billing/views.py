@@ -238,13 +238,14 @@ class PlatformBillingOverviewViewSet(viewsets.ViewSet):
         # 1. Most Sales (Top GPV)
         top_sales = stores.annotate(
             sales_val=Sum('orders__total_amount', filter=Q(orders__state='COMPLETED'))
-        ).filter(sales_val__gt=0).order_by('-sales_val')[:5]
+        ).filter(sales_val__gt=0).order_by('-sales_val', 'pk')[:5]
 
         sales_rankings = []
         for s in top_sales:
             sales_rankings.append({
                 'store_id': s.id,
                 'store_name': s.name,
+                'location': s.location,
                 'store_is_business': s.store_is_business,
                 'value': float(s.sales_val or 0)
             })
@@ -253,46 +254,49 @@ class PlatformBillingOverviewViewSet(viewsets.ViewSet):
         loved_stores = stores.annotate(
             avg_rating=Avg('reviews__rating'),
             rating_count=Count('reviews')
-        ).filter(rating_count__gt=0).order_by('-avg_rating', '-rating_count')[:5]
+        ).filter(rating_count__gt=0).order_by('-avg_rating', '-rating_count', 'pk')[:5]
 
         loved_rankings = []
         for s in loved_stores:
             loved_rankings.append({
                 'store_id': s.id,
                 'store_name': s.name,
+                'location': s.location,
                 'store_is_business': s.store_is_business,
                 'rating': float(s.avg_rating or 0),
                 'rating_count': s.rating_count
             })
 
-        # 3. Lazy Stores (Low Completed Order Count, created at least 3 days ago)
+        # Fewest completed orders for stores at least three days old.
         three_days_ago = timezone.now() - timedelta(days=3)
         lazy_stores = stores.filter(
             created_at__lte=three_days_ago
         ).annotate(
             order_cnt=Count('orders', filter=Q(orders__state='COMPLETED'))
-        ).order_by('order_cnt')[:5]
+        ).order_by('order_cnt', 'pk')[:5]
 
         lazy_rankings = []
         for s in lazy_stores:
             lazy_rankings.append({
                 'store_id': s.id,
                 'store_name': s.name,
+                'location': s.location,
                 'store_is_business': s.store_is_business,
                 'value': s.order_cnt,
                 'created_at': s.created_at.date().isoformat()
             })
 
-        # 4. Highest Transaction Count (Velocity)
+        # Most completed orders.
         top_orders = stores.annotate(
             order_cnt=Count('orders', filter=Q(orders__state='COMPLETED'))
-        ).filter(order_cnt__gt=0).order_by('-order_cnt')[:5]
+        ).filter(order_cnt__gt=0).order_by('-order_cnt', 'pk')[:5]
 
         order_rankings = []
         for s in top_orders:
             order_rankings.append({
                 'store_id': s.id,
                 'store_name': s.name,
+                'location': s.location,
                 'store_is_business': s.store_is_business,
                 'value': s.order_cnt
             })

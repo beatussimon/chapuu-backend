@@ -3,6 +3,9 @@ from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import OuterRef, Subquery
+from .business_requests import manage_request, OPEN
+from .models import BusinessRequest
 from users.serializers import UserSerializer, StaffSerializer
 from stores.models import Store
 from billing.live import team_changed
@@ -92,7 +95,11 @@ class UserViewSet(viewsets.ModelViewSet):
     pagination_class = LargePagination
 
     def get_queryset(self):
-        queryset = User.objects.order_by('pk')
+        queryset = User.objects.order_by('pk').annotate(
+            business_request_status=Subquery(BusinessRequest.objects.filter(
+                seller_id=OuterRef('pk'), status__in=OPEN,
+            ).values('status')[:1]),
+        )
         roles = self.request.query_params.get('roles')
         if self.action == 'list' and roles:
             queryset = queryset.filter(role__in=roles.split(','))
@@ -108,17 +115,9 @@ class UserViewSet(viewsets.ModelViewSet):
             )
         return queryset
 
-    @action(detail=True, methods=['post'], url_path='upgrade-business')
-    @transaction.atomic
+    @action(detail=True, methods=['get', 'post'], url_path='upgrade-business')
     def upgrade_business(self, request, pk=None):
-        # Restricted by IsAdminUser. Keep the seller role and all existing stores.
-        seller = User.objects.select_for_update().get(pk=self.get_object().pk)
-        if seller.role != 'SELLER' or not seller.is_active:
-            return Response({'detail': 'Select an active seller.'}, status=400)
-        if not seller.is_business:
-            seller.is_business = True
-            seller.save(update_fields=['is_business'])
-        return Response(self.get_serializer(seller).data)
+        return manage_request(request, self.get_object().pk)
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()

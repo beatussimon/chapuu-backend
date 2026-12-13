@@ -14,6 +14,7 @@ from rest_framework.response import Response
 from billing.live import team_changed
 from orders.models import Order
 from stores.models import KitchenSettings, Store
+from stores.branches import brand_name, location_fields, main_location
 from .models import User
 from .serializers import StaffSerializer
 
@@ -61,7 +62,7 @@ def locations(request):
             if stores.filter(location__iexact=form.validated_data['location'],
                              name__iexact=form.validated_data['name']).exists():
                 raise ValidationError({'name': 'This location already exists.'})
-            store = form.save(owner=seller, is_open=False)
+            store = form.save(owner=seller, is_open=False, **location_fields(seller, form.validated_data['name']))
             KitchenSettings.objects.get_or_create(store=store)
         return Response({'id': store.pk}, status=201)
 
@@ -89,7 +90,9 @@ def locations(request):
         row.update(sales.get(row['id'], {'orders': 0, 'completed': 0, 'sales': 0}))
         row['staff'] = headcounts.get(row['id'], 0)
     totals = {key: sum(row[key] for row in rows) for key in ('orders', 'completed', 'sales', 'staff')}
-    return Response({'owner': owner, 'days': days, 'stores': rows, 'totals': totals})
+    main = main_location(request.user) if owner else None
+    return Response({'owner': owner, 'days': days, 'stores': rows, 'totals': totals,
+                     'main_id': main.pk if main else None, 'brand': brand_name(main.name) if main else ''})
 
 
 @api_view(['GET', 'POST'])

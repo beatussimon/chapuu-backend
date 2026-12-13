@@ -95,3 +95,39 @@ class SiteAppearance(models.Model):
         WINTER = 'winter', 'Winter'
 
     season = models.CharField(max_length=16, choices=Season.choices, default=Season.AUTO)
+
+
+class BusinessRequest(models.Model):
+    class Status(models.TextChoices):
+        SIGN = 'SIGN', 'Awaiting seller'
+        REVIEW = 'REVIEW', 'Awaiting approval'
+        APPROVED = 'APPROVED', 'Approved'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+        REVERSED = 'REVERSED', 'Returned to Seller'
+
+    seller = models.ForeignKey(User, related_name='business_requests', on_delete=models.PROTECT)
+    initiated_by = models.ForeignKey(User, on_delete=models.SET_NULL, related_name='+', null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=12, choices=Status.choices)
+    agreement = models.TextField(blank=True)
+    addendum = models.TextField(blank=True)
+    agreed_at = models.DateTimeField(null=True)
+    signature = models.TextField(blank=True)
+    decided_by = models.ForeignKey(User, on_delete=models.SET_NULL, related_name='+', null=True)
+    decided_at = models.DateTimeField(null=True)
+    reversed_by = models.ForeignKey(User, on_delete=models.SET_NULL, related_name='+', null=True)
+    reversed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['seller'], condition=models.Q(status__in=['SIGN', 'REVIEW']),
+                                    name='one_pending_business_request'),
+        ]
+
+
+class BusinessDocument(models.Model):
+    # Keep these private, separate from the publicly served store media.
+    request = models.ForeignKey(BusinessRequest, on_delete=models.CASCADE, related_name='documents')
+    label = models.CharField(max_length=100)
+    media_type = models.CharField(max_length=32)
+    content = models.BinaryField()

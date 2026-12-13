@@ -26,7 +26,7 @@ from catalog.views import ProductViewSet, CategoryViewSet, InventoryStockViewSet
 from users.views import UserViewSet, CustomerRegistrationView, CurrentUserView, StaffManagementViewSet, PushDeviceRegisterView, UserFavoritesView
 from orders.views import OrderViewSet
 from stores import tv
-from users import business
+from users import business, business_requests
 from catalog.stats_views import BillboardStatsViewSet
 from catalog.sharing import product_share, product_share_image
 from catalog.analytics_seller_views import SellerAnalyticsViewSet
@@ -95,6 +95,8 @@ from catalog.search_views import TrendingSearchView, UniversalSearchView
 
 urlpatterns = [
     path('api/business/', business.locations),
+    path('api/business/upgrade/', business_requests.seller_request),
+    path('api/business/documents/<int:pk>/', business_requests.document),
     path('api/business/<int:pk>/', business.branch),
     path('api/tv/stores/', tv.stores),
     path('api/tv/orders/', tv.queue),

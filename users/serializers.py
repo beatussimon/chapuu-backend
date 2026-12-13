@@ -5,6 +5,7 @@ User = get_user_model()
 
 class UserSerializer(serializers.ModelSerializer):
     favorite_products = serializers.SerializerMethodField()
+    business_request_status = serializers.CharField(read_only=True, allow_null=True)
 
     def get_favorite_products(self, obj):
         request = self.context.get('request')
@@ -24,7 +25,7 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ('id', 'billing_paused', 'is_active', 'username', 'password', 'role', 'phone_number', 'employed_store', 'loyalty_points', 
-                  'first_name', 'last_name', 'email', 'accepted_liability_policy', 'policy_accepted_at', 'profile_picture', 'favorite_stores', 'favorite_products', 'is_business', 'branch_admin_for')
+                  'first_name', 'last_name', 'email', 'accepted_liability_policy', 'policy_accepted_at', 'profile_picture', 'favorite_stores', 'favorite_products', 'is_business', 'branch_admin_for', 'business_request_status')
         read_only_fields = ('loyalty_points', 'policy_accepted_at', 'favorite_stores', 'favorite_products', 'is_business', 'branch_admin_for')
 
     def validate(self, attrs):

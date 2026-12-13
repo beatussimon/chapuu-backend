@@ -27,6 +27,9 @@ class Store(models.Model):
     image = models.ImageField(upload_to='stores/', null=True, blank=True)
     is_active = models.BooleanField(default=True)
     billing_paused = models.BooleanField(default=False, editable=False)
+    business_paused = models.BooleanField(default=False, editable=False)
+    main_store = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='branches', editable=False)
     is_open = models.BooleanField(default=True, help_text="Store open/closed status toggle.")
     working_hours = models.CharField(max_length=255, default="08:00 AM - 10:00 PM", help_text="e.g. 08:00 AM - 10:00 PM")
     base_delivery_fee = models.DecimalField(max_digits=10, decimal_places=2, default=0.0)
