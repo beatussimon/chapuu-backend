@@ -46,5 +46,5 @@ providers:
     exposedByDefault: false
     network: chapuu_network
   file:
-    filename: /etc/traefik/dynamic.yml
+    directory: /etc/traefik/policies
     watch: true

@@ -24,6 +24,21 @@ python3 deploy/release.py ship
 - A successful web deployment does not publish an installable iOS or Android app. New native dependencies require a separate binary build and distribution.
 - After activation, confirm the live revisions and check the running container labels, health, background jobs, memory, restarts, DB locks and Redis evictions. Use the isolated checkout results for order and receipt verification. Never submit a synthetic production transaction. If public checks fail after activation, inspect the live pair before retrying. Do not blindly re-run the release.
 
+## HTTPS policy
+
+All Chapuu subdomains must support HTTPS before activation. Traefik reads only
+the policies directory. Keep its HSTS settings and the production Django
+environment in sync. Both send a one-hour policy with includeSubDomains and
+the preload directive. This short rollout does not enroll the site in any
+browser preload list. Do not submit the domain or increase the duration
+without a separate decision after monitoring HTTPS across all subdomains.
+Release smoke checks verify one policy per HTTPS response, including static
+files and protected media. Never mount the certificate store as a policy directory.
+
+Production uses JSON for REST responses and disables both automatic route
+directories. Local debug mode retains the browsable API. Keep authorization
+checks on the individual resources independent of this presentation setting.
+
 ## Individual operations
 
 | Local command from chapuu-backend | Effect |

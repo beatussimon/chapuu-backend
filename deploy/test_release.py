@@ -20,7 +20,9 @@ class PullTest(unittest.TestCase):
         self.live.parent.mkdir(parents=True)
         self.live.touch()
         self.web.mkdir()
-        (self.live.parents[1] / 'dynamic.yml').touch()
+        policy = self.live.parents[1] / 'policies' / 'dynamic.yml'
+        policy.parent.mkdir()
+        policy.touch()
         self.tips = []
         for repo in (self.api, self.web):
             self.git(repo, 'init', '-q', '-b', 'master')

@@ -66,7 +66,7 @@ dc exec -T backend python manage.py migrate --check
 # healthcheck is explicitly disabled. Check both processes directly.
 dc up -d --no-build --pull never --wait --wait-timeout 150 db redis cache backend frontend nginx_static traefik
 dc up -d --no-build --pull never --no-deps celery_worker celery_beat
-dc exec -T backend python manage.py check --deploy
+dc exec -T backend python manage.py check --deploy --fail-level WARNING
 dc exec -T backend curl -fsS --max-time 10 http://localhost:8000/api/health/ >/dev/null
 curl --resolve chapuu.com:443:127.0.0.1 --fail --silent --show-error --max-time 15 --retry 3 https://chapuu.com/api/health/ | grep -Eq '"status":[ ]*"ok"'
 curl --resolve chapuu.com:443:127.0.0.1 --fail --silent --show-error --max-time 15 https://chapuu.com/ >/dev/null
