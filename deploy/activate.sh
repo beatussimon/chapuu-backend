@@ -62,13 +62,27 @@ verify_checkout ../../chapuu-web-frontend "$2"
 dc stop celery_beat celery_worker
 dc up -d --no-build --pull never --wait --wait-timeout 240 db redis cache backend
 dc exec -T backend python manage.py migrate --check
-dc up -d --no-build --pull never --wait --wait-timeout 150
+# Compose 2.40 can fail --wait for Celery because its inherited HTTP
+# healthcheck is explicitly disabled. Check both processes directly.
+dc up -d --no-build --pull never --wait --wait-timeout 150 db redis cache backend frontend nginx_static traefik
+dc up -d --no-build --pull never --no-deps celery_worker celery_beat
 dc exec -T backend python manage.py check --deploy
 dc exec -T backend curl -fsS --max-time 10 http://localhost:8000/api/health/ >/dev/null
 curl --resolve chapuu.com:443:127.0.0.1 --fail --silent --show-error --max-time 15 --retry 3 https://chapuu.com/api/health/ | grep -Eq '"status":[ ]*"ok"'
 curl --resolve chapuu.com:443:127.0.0.1 --fail --silent --show-error --max-time 15 https://chapuu.com/ >/dev/null
 curl --resolve www.chapuu.com:443:127.0.0.1 --fail --silent --show-error --max-time 15 https://www.chapuu.com/api/health/ >/dev/null
-dc exec -T celery_worker celery -A config inspect ping --timeout=8 | grep pong >/dev/null
+workers_ready() {
+    dc exec -T celery_beat sh -ec 'test -w /celerybeat && test -s /celerybeat/celerybeat-schedule' &&
+    dc exec -T celery_worker celery -A config inspect ping --timeout=8 | grep pong >/dev/null
+}
+for attempt in {1..6}; do
+    if workers_ready; then break; fi
+    if [ "$attempt" = 6 ]; then
+        echo "Celery readiness check failed" >&2
+        exit 1
+    fi
+    sleep 3
+done
 printf 'BACKEND_REV=%s\nWEB_REV=%s\n' "$1" "$2" >"$HOME/.chapuu-current.next"
 mv "$HOME/.chapuu-current.next" "$HOME/.chapuu-current"
 dc ps
