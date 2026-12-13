@@ -142,6 +142,8 @@ def serialize_food_item(product, request):
         'name': product.name,
         'store_id': product.store_id,
         'store_name': product.store.name,
+        'has_options': bool(product.options),
+        'store_is_open': product.store.is_open,
         'price': str(product.price),
         'times_ordered': product.times_ordered,
         'estimated_prep_time_minutes': product.prep_minutes,
