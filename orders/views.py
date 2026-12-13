@@ -220,6 +220,11 @@ class OrderViewSet(viewsets.ModelViewSet):
         if is_instant and user.role not in STAFF_ROLES and not user.is_superuser:
             raise PermissionDenied("Only store staff can place instant payment (walk-in) orders.")
 
+        if is_instant and not user.is_superuser:
+            store = serializer.validated_data['store']
+            if store.owner_id != user.pk and user.employed_store_id != store.pk:
+                raise PermissionDenied("Instant payments must belong to your store.")
+
         # Keyed checkouts already own a transaction. Preserve the outer
         # rollback boundary for callers without an idempotency key.
         with transaction.atomic(savepoint='Idempotency-Key' not in self.request.headers):
@@ -611,7 +616,7 @@ class OrderViewSet(viewsets.ModelViewSet):
             order = Order.objects.select_for_update().get(pk=order.pk)
             order.delivery_fee = new_fee
             items_subtotal = sum(item.unit_price * item.quantity for item in order.items.all())
-            order.total_amount = items_subtotal + new_fee
+            order.total_amount = items_subtotal - order.discount_amount + new_fee
             order.delivery_fee_status = 'AGREED'
             order.save(update_fields=['delivery_fee', 'total_amount', 'delivery_fee_status'])
             try:
@@ -659,7 +664,7 @@ class OrderViewSet(viewsets.ModelViewSet):
                     from decimal import Decimal
                     order.delivery_fee = Decimal(str(request.data.get('delivery_fee') or 0))
                     items_subtotal = sum(item.unit_price * item.quantity for item in order.items.all())
-                    order.total_amount = items_subtotal + order.delivery_fee
+                    order.total_amount = items_subtotal - order.discount_amount + order.delivery_fee
                     order.delivery_fee_status = 'AGREED'
                     order.save(update_fields=['delivery_fee', 'total_amount', 'delivery_fee_status'])
                     try:

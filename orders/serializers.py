@@ -12,6 +12,7 @@ from rest_framework import serializers
 
 from catalog.models import InventoryStock, Product, RecipeIngredient
 from catalog.options import MAX_LINE_PRICE, price_options
+from catalog.pricing import online_discount, volume_price
 from orders.models import Order, OrderItem, OrderRescheduleRequest
 
 class OrderItemSerializer(serializers.ModelSerializer):
@@ -19,6 +20,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
     # locked, store-scoped query that checks current availability and prices.
     product = serializers.IntegerField(source='product_id', write_only=True,
                                        min_value=1, max_value=9223372036854775807)
+    quantity = serializers.IntegerField(min_value=1, max_value=999999, default=1)
     selected_options = serializers.DictField(required=False)
     expected_unit_price = serializers.DecimalField(
         max_digits=10, decimal_places=2, min_value=0, required=False, write_only=True,
@@ -28,9 +30,9 @@ class OrderItemSerializer(serializers.ModelSerializer):
         model = OrderItem
         fields = [
             'id', 'product', 'quantity', 'unit_price', 'is_ready',
-            'selected_options', 'expected_unit_price', 'option_summary',
+            'selected_options', 'expected_unit_price', 'option_summary', 'volume_saving',
         ]
-        read_only_fields = ['is_ready', 'unit_price', 'option_summary']
+        read_only_fields = ['is_ready', 'unit_price', 'option_summary', 'volume_saving']
         extra_kwargs = {'quantity': {'min_value': 1}}
 
     def to_representation(self, instance):
@@ -83,6 +85,9 @@ def checkout_field_templates():
 
 
 class OrderSerializer(serializers.ModelSerializer):
+    expected_discount = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=0, required=False, write_only=True,
+    )
     settlement = serializers.JSONField(source='table_settlement.breakdown', read_only=True, default=None)
 
     items = OrderItemSerializer(many=True)
@@ -110,13 +115,13 @@ class OrderSerializer(serializers.ModelSerializer):
         model = Order
         fields = [
             'id', 'settlement', 'store', 'store_name', 'store_image', 'store_phone', 'store_latitude', 'store_longitude', 'store_location', 'store_directions', 'customer', 'customer_name', 'customer_display_name', 'customer_contact', 'table', 'table_number', 'reservation', 'reservation_time', 'reservation_status', 'reservation_guest_count', 'state',
-            'fulfillment_mode', 'customer_phone', 'delivery_location', 'delivery_latitude', 'delivery_longitude', 'delivery_directions', 'total_amount', 'discount_amount', 'pos_custom_items', 'delivery_fee', 'delivery_fee_status', 'created_at',
+            'fulfillment_mode', 'customer_phone', 'delivery_location', 'delivery_latitude', 'delivery_longitude', 'delivery_directions', 'total_amount', 'discount_amount', 'discount_percent', 'expected_discount', 'pos_custom_items', 'delivery_fee', 'delivery_fee_status', 'created_at',
             'updated_at', 'scheduled_time', 'is_instant_payment', 'items', 'payment_message', 'payment_receipt', 'has_review', 'review_details', 'reviewed_products', 'feedback',
             'delivery_code', 'delivery_code_attempts', 'is_locked', 'is_suspicious', 'prep_time_option', 'scheduled_start_time',
             'reschedule_requested_time', 'reschedule_requested_start_time', 'reschedule_status', 'reschedule_rejection_reason', 'reschedule_count', 'reschedule_request_count', 'reschedule_requests'
         ]
         read_only_fields = [
-            'state', 'total_amount', 'customer', 'created_at', 'updated_at',
+            'state', 'total_amount', 'discount_percent', 'customer', 'created_at', 'updated_at',
             'delivery_code', 'delivery_code_attempts', 'is_locked', 'is_suspicious', 'reschedule_status', 'reschedule_rejection_reason', 'reschedule_count', 'reschedule_request_count', 'delivery_fee_status'
         ]
 
@@ -234,6 +239,11 @@ class OrderSerializer(serializers.ModelSerializer):
         fulfillment_mode = data.get('fulfillment_mode', '')
         payment_message = data.get('payment_message', '').strip() if data.get('payment_message') else ''
 
+        if self.instance and data.keys() & {
+            'items', 'store', 'is_instant_payment', 'discount_amount', 'expected_discount',
+            'pos_custom_items', 'delivery_fee',
+        }:
+            raise serializers.ValidationError('Order pricing cannot be edited after checkout.')
         if self.instance and ('reservation' in data or self.instance.reservation_id):
             raise serializers.ValidationError('Manage this booking from Reservations.')
         if (fulfillment_mode == Order.FulfillmentMode.RESERVATION) != bool(data.get('reservation')):
@@ -279,8 +289,9 @@ class OrderSerializer(serializers.ModelSerializer):
             # Ensure non-POS orders cannot maliciously manipulate prices
             if 'pos_custom_items' in data:
                 data['pos_custom_items'] = []
-            if 'discount_amount' in data:
-                data['discount_amount'] = 0.0
+            if data.get('discount_amount'):
+                raise serializers.ValidationError({'discount_amount': 'Only the POS can apply a manual discount.'})
+            data.pop('delivery_fee', None)
 
         # Scheduling validations
         from django.utils import timezone
@@ -308,9 +319,12 @@ class OrderSerializer(serializers.ModelSerializer):
 
         with transaction.atomic(savepoint=False):
             already_locked = isinstance(self.fields.get("store"), CheckoutStoreField)
-            if not already_locked and not checkout_rows(type(store).objects.only("pk").filter(
-                    pk=store.pk, is_active=True, billing_paused=False)):
-                raise serializers.ValidationError({"store": "This store is not accepting orders."})
+            if not already_locked:
+                stores = checkout_rows(type(store).objects.filter(
+                    pk=store.pk, is_active=True, billing_paused=False))
+                if not stores:
+                    raise serializers.ValidationError({"store": "This store is not accepting orders."})
+                store = validated_data['store'] = stores[0]
             if validated_data.get('reservation'):
                 from reservations.models import Reservation
                 booking = Reservation.objects.select_for_update().filter(
@@ -332,7 +346,10 @@ class OrderSerializer(serializers.ModelSerializer):
                 ).order_by('pk'))
             }
             processed_items = []
+            # Aggregate across different options before pricing any line.
             quantities = Counter()
+            for item in submitted_items:
+                quantities[item['product_id']] += item['quantity']
             total = Decimal('0')
             for index, item in enumerate(submitted_items):
                 product = products.get(item['product_id'])
@@ -340,24 +357,27 @@ class OrderSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError({
                         f'items.{index}.product': 'The selected product is unavailable from this store.',
                     })
+                base = volume_price(product, quantities[product.pk])
                 try:
-                    selected, summary, unit_price = price_options(product, item.get('selected_options', {}))
+                    selected, summary, unit_price = price_options(
+                        product, item.get('selected_options', {}), base_price=base
+                    )
                 except serializers.ValidationError as error:
                     raise serializers.ValidationError({f'items.{index}.selected_options': error.detail}) from error
                 expected = item.get('expected_unit_price')
-                if expected is not None and expected != unit_price:
+                if (expected is not None or base != product.price) and expected != unit_price:
                     raise serializers.ValidationError({
                         f'items.{index}.expected_unit_price':
-                            f'The price for {product.name} changed to {unit_price:.2f}. Refresh the menu and try again.',
+                            f'The price for {product.name} changed to {unit_price:.2f}. Review checkout. If already paid, contact the store before paying again.',
                     })
 
                 quantity = item.get('quantity', 1)
-                quantities[product.pk] += quantity
                 total += unit_price * quantity
                 processed_items.append({
                     'product': product,
                     'quantity': quantity,
                     'unit_price': unit_price,
+                    'volume_saving': product.price - base,
                     'selected_options': selected,
                     'option_summary': summary,
                 })
@@ -366,9 +386,23 @@ class OrderSerializer(serializers.ModelSerializer):
                 price = Decimal(str(custom_item.get('price', 0)))
                 quantity = int(custom_item.get('quantity', 1))
                 total += price * quantity
-            total = max(Decimal('0'), total - Decimal(str(validated_data.get('discount_amount', 0))))
             if total > MAX_LINE_PRICE:
                 raise serializers.ValidationError({'items': 'This order exceeds the maximum order amount.'})
+            expected_discount = validated_data.pop('expected_discount', Decimal(0))
+            if validated_data.get('is_instant_payment'):
+                discount = validated_data.get('discount_amount', Decimal(0))
+                if discount < 0 or discount > total:
+                    raise serializers.ValidationError({'discount_amount': 'Use an amount from zero to the subtotal.'})
+            else:
+                discount = online_discount(store, total)
+                if expected_discount != discount:
+                    raise serializers.ValidationError({
+                        'expected_discount': 'The store offer changed. Refresh checkout and check the total. '
+                                             'If already paid, contact the store before paying again.'
+                    })
+                validated_data['discount_percent'] = store.discount_percent if discount else 0
+                validated_data['discount_amount'] = discount
+            total -= discount
 
             if validated_data.get('reservation') and total <= 0:
                 raise serializers.ValidationError('The meal total must be positive.')
@@ -519,7 +553,7 @@ class MerchantReceiptSerializer(OrderSerializer):
         fields = ['id', 'store', 'store_name', 'store_phone', 'store_location', 'created_at',
                   'table_number', 'customer_display_name', 'customer_phone', 'customer_contact',
                   'state', 'fulfillment_mode', 'items', 'pos_custom_items', 'total_amount',
-                  'delivery_fee', 'discount_amount', 'settlement', 'delivery_location', 'delivery_directions']
+                  'delivery_fee', 'discount_amount', 'discount_percent', 'settlement', 'delivery_location', 'delivery_directions']
         read_only_fields = fields
 
 

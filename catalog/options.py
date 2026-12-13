@@ -78,7 +78,7 @@ def validate_product_options(value):
     return groups.validated_data
 
 
-def price_options(product, selections):
+def price_options(product, selections, *, base_price=None):
     groups = product.options
     if groups:
         try:
@@ -93,7 +93,7 @@ def price_options(product, selections):
 
     selected_options = {}
     summary = []
-    unit_price = product.price
+    unit_price = product.price if base_price is None else base_price
     for group in groups:
         group_id = group['id']
         title = group['title']

@@ -1,4 +1,5 @@
 from django.db import models
+from django.core.validators import MaxValueValidator
 from django.conf import settings
 from config.image_utils import compress_image
 
@@ -17,6 +18,8 @@ class Store(models.Model):
         help_text="Auto-set via Get Location button")
     directions = models.TextField(blank=True, null=True,
         help_text="Local landmark details or delivery directions provided by the seller")
+    discount_percent = models.PositiveSmallIntegerField(default=0, validators=[MaxValueValidator(99)])
+    discount_minimum = models.PositiveIntegerField(default=0, validators=[MaxValueValidator(99999999)])
     requires_table_for_dine_in = models.BooleanField(default=True,
         help_text="If True, table selection is mandatory for dine-in orders.")
     contact_phone = models.CharField(max_length=50, blank=True, null=True)

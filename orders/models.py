@@ -42,6 +42,7 @@ class Order(models.Model):
         help_text="Specific landmarks or detailed directions for delivery rider")
 
     total_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0.0)
+    discount_percent = models.PositiveSmallIntegerField(default=0)
     discount_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0.0, help_text="Amount discounted at POS")
     pos_custom_items = models.JSONField(blank=True, null=True, help_text="JSON list of non-catalog custom items added at POS")
     delivery_fee = models.DecimalField(max_digits=10, decimal_places=2, default=0.0, help_text="Delivery or pickup fee set by seller/accountant.")
@@ -111,6 +112,8 @@ class OrderItem(models.Model):
     product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='order_items')
     quantity = models.PositiveIntegerField(default=1)
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+    # Difference from the regular per-unit price, excluding option surcharges.
+    volume_saving = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     selected_options = models.JSONField(default=dict, blank=True)
     option_summary = models.JSONField(default=list, blank=True)
     

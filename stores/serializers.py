@@ -135,6 +135,7 @@ class StoreSerializer(serializers.ModelSerializer):
         model = Store
         fields = [
             'id', 'owner', 'owner_username', 'name', 'store_type', 'location', 'latitude', 'longitude', 'directions',
+            'discount_percent', 'discount_minimum',
             'requires_table_for_dine_in', 'contact_phone', 'accepts_reservations',
             'contact_email', 'image', 'image_url', 'is_active', 'is_open', 'working_hours', 
             'base_delivery_fee', 'created_at', 'free_trial_start', 'free_trial_end', 'kitchen_settings', 'payment_methods',
@@ -170,6 +171,15 @@ class StoreSerializer(serializers.ModelSerializer):
         request = self.context.get('request')
         user = request.user if request else None
         
+        if user and not (user.is_superuser or user.role in ('ADMIN', 'SUPERUSER')):
+            from rest_framework.exceptions import PermissionDenied
+            if self.instance and (self.instance.owner_id != user.pk or user.role != 'SELLER'):
+                raise PermissionDenied('Only the owner can change this store.')
+            if 'owner' in attrs and attrs['owner'].pk != user.pk:
+                raise PermissionDenied('You cannot change the store owner.')
+            if ('discount_percent' in attrs or 'discount_minimum' in attrs) and user.role != 'SELLER':
+                raise PermissionDenied('Only the store owner can offer a discount.')
+
         # Check if this is an update to an existing store
         if self.instance and user:
             # Check if user is a regular seller (not admin or superuser)

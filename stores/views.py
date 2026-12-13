@@ -495,9 +495,21 @@ class StoreViewSet(viewsets.ModelViewSet):
     
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
-        # Payment methods, reservations and permissions must reflect this read.
-        return Response(self.get_serializer(instance).data,
-                        headers={'Cache-Control': 'private, no-store'})
+        data = self.get_serializer(instance).data
+        # Refresh only this basket in the existing payment-method request.
+        # The order transaction still re-prices and locks products before accepting payment.
+        if request.query_params.get('pricing'):
+            from catalog.models import Product
+            from rest_framework.exceptions import ValidationError
+
+            ids = request.query_params['pricing'].split(',')
+            if len(ids) > 200 or any(not (i.isascii() and i.isdecimal() and len(i) <= 18) for i in ids):
+                raise ValidationError({'pricing': 'Supply up to 200 product IDs.'})
+            rows = Product.objects.filter(store=instance, is_active=True, pk__in=ids).values(
+                'id', 'price', 'volume_prices', 'options'
+            )
+            data['checkout_prices'] = [dict(row, price=str(row['price'])) for row in rows]
+        return Response(data, headers={'Cache-Control': 'private, no-store'})
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

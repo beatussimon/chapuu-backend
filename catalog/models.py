@@ -33,6 +33,7 @@ class Product(models.Model):
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True)
     price = models.DecimalField(max_digits=10, decimal_places=2)
+    volume_prices = models.JSONField(default=list, blank=True)
     image = models.ImageField(upload_to='products/', max_length=255, null=True, blank=True)
     image2 = models.ImageField(upload_to='products/', max_length=255, null=True, blank=True)
     
@@ -49,14 +50,17 @@ class Product(models.Model):
             models.Index(fields=['store', 'is_active'], name='product_store_active_idx'),
         ]
 
+    @staticmethod
+    def normalized_price(value):
+        # Preserve genuine decimals, but strip small currency conversion artifacts.
+        from decimal import Decimal
+        price = Decimal(str(value))
+        nearest = price.quantize(Decimal('1.'))
+        return nearest if abs(price - nearest) < Decimal('0.05') else price
+
     def save(self, *args, **kwargs):
-        # Round price to nearest integer only if it is very close (diff < 0.05), which perfectly filters exchange rate rounding noise while preserving valid decimals (e.g. 15.50)
         if self.price is not None:
-            from decimal import Decimal
-            price_val = Decimal(str(self.price))
-            nearest_int = price_val.quantize(Decimal('1.'))
-            if abs(price_val - nearest_int) < Decimal('0.05'):
-                self.price = nearest_int
+            self.price = self.normalized_price(self.price)
 
         # Auto-compress images to WebP on new upload
         from django.core.files.uploadedfile import UploadedFile
