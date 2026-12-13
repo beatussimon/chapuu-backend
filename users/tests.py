@@ -240,6 +240,24 @@ class CustomerSelfProfileUpdateTests(APITestCase):
             role=User.Role.SELLER
         )
 
+    def test_profile_loads_with_store_and_product_favorites(self):
+        from catalog.models import Product
+        from stores.models import Store
+
+        self.client.force_authenticate(user=self.customer)
+        url = '/api/auth/users/me/'
+        profile = self.client.get(url)
+        self.assertEqual(profile.status_code, status.HTTP_200_OK)
+        self.assertEqual(profile.data['favorite_products'], [])
+        store = Store.objects.create(owner=self.seller, name='Cafe')
+        product = Product.objects.create(store=store, name='Coffee', price=1500)
+        self.customer.favorite_stores.add(store)
+        self.customer.favorite_products.add(product)
+        profile = self.client.get(url)
+        self.assertEqual(profile.status_code, status.HTTP_200_OK)
+        self.assertEqual(profile.data['favorite_products'], [product.pk])
+        self.assertEqual(list(profile.data['favorite_stores']), [store.pk])
+
     def test_customer_can_update_own_basic_info(self):
         """Customer can update their first name, last name, email, and phone number"""
         self.client.force_authenticate(user=self.customer)
