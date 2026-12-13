@@ -341,20 +341,21 @@ class AdvertisementViewSet(viewsets.ModelViewSet):
             
         return queryset
 
-from django.core.cache import cache
 
 class StoreViewSet(viewsets.ModelViewSet):
     queryset = Store.objects.select_related('owner').prefetch_related(
-        'payment_methods', 'kitchen_settings', 'gallery_images'
+        'payment_methods__global_payment_method', 'kitchen_settings', 'gallery_images'
     )
     serializer_class = StoreSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     pagination_class = LargePagination
 
     def get_queryset(self):
-        from django.db.models import Exists, OuterRef
+        from django.db.models import Avg, Count, Exists, OuterRef
         from reservations.models import BookingPolicy
         queryset = super().get_queryset().annotate(
+            live_review_count=Count('reviews', distinct=True),
+            live_avg_rating=Avg('reviews__rating'),
             accepts_reservations=Exists(BookingPolicy.objects.filter(store_id=OuterRef('pk'),enabled=True)) &
                                  Exists(Table.objects.filter(store_id=OuterRef('pk'),is_active=True)) &
                                  Exists(StorePaymentMethod.transfer_methods(OuterRef('pk')))
@@ -485,16 +486,9 @@ class StoreViewSet(viewsets.ModelViewSet):
     
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
-        cache_key = f"store_detail_{kwargs.get('pk')}"
-        cached_data = cache.get(cache_key)
-        if cached_data and 'owner_username' in cached_data:
-            return Response(cached_data)
-            
-        serializer = self.get_serializer(instance)
-        
-        # Cache for 24 hours (cleared by signals on update)
-        cache.set(cache_key, serializer.data, 60*60*24)
-        return Response(serializer.data)
+        # Payment methods, reservations and permissions must reflect this read.
+        return Response(self.get_serializer(instance).data,
+                        headers={'Cache-Control': 'private, no-store'})
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

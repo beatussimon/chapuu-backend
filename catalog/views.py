@@ -23,7 +23,7 @@ class IsSellerOrAdminForWrite(permissions.BasePermission):
             (request.user.role in ['SELLER', 'ADMIN', 'SUPERUSER'] or request.user.is_superuser)
         )
 
-from django.core.cache import cache
+from catalog.menu import public_menu
 
 class ProductViewSet(viewsets.ModelViewSet):
     """
@@ -66,26 +66,19 @@ class ProductViewSet(viewsets.ModelViewSet):
         return super().paginator
 
     def list(self, request, *args, **kwargs):
-        # Intelligent Surgical Caching for Menus
         store_id = request.query_params.get('store')
-        # Only cache public "per-store" menu lists (most frequent query)
-        if store_id and not request.user.is_authenticated and len(request.query_params) == 1:
-            from stores.models import Store
-            if not store_id.isdecimal() or not Store.objects.filter(pk=store_id, is_active=True, billing_paused=False).exists():
-                return Response([])
-            cache_key = f"store_menu_thumbnails_{store_id}"
-            cached_data = cache.get(cache_key)
-            if cached_data and all('review_count' in item for item in cached_data):
-                return Response(cached_data)
-
+        if store_id is not None and (
+            not store_id.isascii() or not store_id.isdecimal() or len(store_id) > 19
+            or int(store_id) > 9223372036854775807
+        ):
+            return Response([])
         queryset = self.filter_queryset(self.get_queryset())
-        
-        # If caching conditions were met, set the cache after query
-        serializer = self.get_serializer(queryset, many=True)
-        if store_id and not request.user.is_authenticated and len(request.query_params) == 1:
-            cache.set(f"store_menu_thumbnails_{store_id}", serializer.data, 60*60*12) # 12h
-            
-        return Response(serializer.data)
+        user = request.user
+        customer = not user.is_authenticated or (user.role == 'CUSTOMER' and not user.is_superuser)
+        if customer and store_id and len(request.query_params) == 1:
+            return public_menu(self, request, queryset)
+        return Response(self.get_serializer(queryset, many=True).data,
+                        headers={'Cache-Control': 'private, no-store'})
 
     def get_queryset(self):
         user = self.request.user
@@ -213,22 +206,25 @@ class CategoryViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     pagination_class = None
     
-    def list(self, request, *args, **kwargs):
-        # Cache global categories (common filter list)
-        if not request.query_params:
-            cached_data = cache.get("all_categories_with_rail_images_v2")
-            if cached_data:
-                return Response(cached_data)
-        
-        response = super().list(request, *args, **kwargs)
-        
-        if not request.query_params:
-            cache.set("all_categories_with_rail_images_v2", response.data, 60*60*24)
-        return response
-
     def get_queryset(self):
-        queryset = super().get_queryset()
-        store_id = self.request.query_params.get('store', None)
+        from django.db.models import Count, OuterRef, Prefetch, Subquery
+
+        # Two queries for the rail and its children, including live counts and
+        # fallback photos. Bulk inventory and billing updates need no cache purge.
+        photos = Product.objects.filter(
+            is_active=True, store__is_active=True, store__billing_paused=False,
+        ).exclude(image='').exclude(image__isnull=True).order_by('pk')
+        categories = super().get_queryset().annotate(
+            direct_count=Count('products', filter=Q(
+                products__is_active=True, products__store__is_active=True,
+                products__store__billing_paused=False)),
+            first_image=Subquery(photos.filter(category=OuterRef('pk')).values('image')[:1]),
+        )
+        queryset = categories.annotate(
+            child_image=Subquery(photos.filter(category__parent=OuterRef('pk')).values('image')[:1]),
+        ).prefetch_related(Prefetch('subcategories', queryset=categories.order_by('pk'),
+                                    to_attr='visible_children'))
+        store_id = self.request.query_params.get('store')
         if store_id is not None:
             queryset = queryset.filter(Q(store__isnull=True) | Q(store_id=store_id))
         return queryset

@@ -71,6 +71,12 @@ class ProductSerializer(serializers.ModelSerializer):
 
 def category_image_url(category, request, *, include_children=False):
     image = category.rail_image
+    if not image and hasattr(category, 'first_image'):
+        name = category.first_image or (category.child_image if include_children else None)
+        if not name:
+            return None
+        url = Product._meta.get_field('image').storage.url(name)
+        return request.build_absolute_uri(url) if request else url
     if not image:
         products = Product.objects.filter(is_active=True, store__billing_paused=False).exclude(image='').exclude(image__isnull=True)
         product = products.filter(category=category).order_by('pk').first()
@@ -92,6 +98,8 @@ class SubcategorySerializer(serializers.ModelSerializer):
         fields = ['id', 'name', 'icon', 'parent', 'is_system', 'product_count', 'image_url']
 
     def get_product_count(self, obj):
+        if hasattr(obj, 'direct_count'):
+            return obj.direct_count
         return obj.products.filter(is_active=True, store__billing_paused=False).count()
 
     def get_image_url(self, obj):
@@ -109,12 +117,16 @@ class CategorySerializer(serializers.ModelSerializer):
         fields = ('id', 'store', 'name', 'parent', 'icon', 'is_system', 'product_count', 'image_url', 'subcategories')
 
     def get_subcategories(self, obj):
+        if hasattr(obj, 'visible_children'):
+            return SubcategorySerializer(obj.visible_children, many=True, context=self.context).data
         children = obj.subcategories.all().order_by('id')
         if children.exists():
             return SubcategorySerializer(children, many=True, context=self.context).data
         return []
 
     def get_product_count(self, obj):
+        if hasattr(obj, 'visible_children'):
+            return obj.direct_count + sum(child.direct_count for child in obj.visible_children)
         direct_count = obj.products.filter(is_active=True, store__billing_paused=False).count()
         subcat_count = Product.objects.filter(category__parent=obj, is_active=True).count()
         return direct_count + subcat_count

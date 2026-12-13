@@ -153,9 +153,13 @@ class StoreSerializer(serializers.ModelSerializer):
         return getattr(obj, 'distance_km', None)
 
     def get_review_count(self, obj):
+        if hasattr(obj, 'live_review_count'):
+            return obj.live_review_count
         return obj.reviews.count()
 
     def get_avg_rating(self, obj):
+        if hasattr(obj, 'live_avg_rating'):
+            return round(obj.live_avg_rating, 1) if obj.live_avg_rating is not None else None
         from django.db.models import Avg
         avg = obj.reviews.aggregate(Avg('rating'))['rating__avg']
         if avg is not None:
