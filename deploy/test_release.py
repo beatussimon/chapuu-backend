@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from deploy import release
 
@@ -94,3 +95,58 @@ class PullTest(unittest.TestCase):
         (self.web / 'unexpected').touch()
         self.assertNotEqual(self.pull(), 0)
         self.assertEqual(self.git(self.api, 'rev-parse', 'HEAD'), self.tips[0])
+
+
+class ReleaseWorkflowTest(unittest.TestCase):
+    def test_discovers_all_web_suites(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src = root / 'src' / 'nested'
+            src.mkdir(parents=True)
+            with mock.patch.object(release, 'run') as run:
+                with self.assertRaises(SystemExit):
+                    release.web_tests(root)
+                for f in ('a.test.js', 'b.test.mjs', 'other.js'):
+                    (src / f).touch()
+                release.web_tests(root)
+                run.assert_called_once_with('node', '--test', 'src/nested/a.test.js',
+                                            'src/nested/b.test.mjs', cwd=root)
+
+    def exercise(self, stop):
+        events = []
+
+        def gate(key):
+            events.append(key)
+            if key == stop:
+                raise RuntimeError('simulated failure')
+
+        def run(*args, **kwargs):
+            if args[0] == 'bash' and args[1] != '-n':
+                gate(args[1])
+
+        # No real GitHub, server, Docker engine or production database.
+        with mock.patch.dict(os.environ, {'DOCKER_HOST': 'unix:///var/run/docker.sock'}, clear=True), \
+                mock.patch('sys.argv', ['release.py', 'ship']), \
+                mock.patch.object(release, 'workstation'), \
+                mock.patch.object(release.subprocess, 'run', return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(release, 'revision', return_value='a' * 40), \
+                mock.patch.object(release, 'production_ssh', return_value=['ssh']), \
+                mock.patch.object(release, 'preflight', side_effect=lambda *_: gate('doctor')), \
+                mock.patch.object(release, 'run', side_effect=run), \
+                mock.patch.object(release, 'build'), mock.patch.object(release, 'export_tree'), \
+                mock.patch.object(release, 'web_tests'), \
+                mock.patch.object(release, 'publish', side_effect=lambda *_: gate('publish')):
+            with self.assertRaisesRegex(RuntimeError, 'simulated failure'):
+                release.main()
+        return events
+
+    def test_failed_capacity_prevents_backup_and_publish(self):
+        self.assertEqual(self.exercise('deploy/capacity.sh'), ['doctor', 'deploy/capacity.sh'])
+
+    def test_failed_restore_prevents_publish(self):
+        self.assertEqual(self.exercise('deploy/backup-verify.sh'),
+                         ['doctor', 'deploy/capacity.sh', 'doctor', 'deploy/backup-verify.sh'])
+
+    def test_publish_follows_verified_restore(self):
+        self.assertEqual(self.exercise('publish'),
+                         ['doctor', 'deploy/capacity.sh', 'doctor', 'deploy/backup-verify.sh', 'publish'])

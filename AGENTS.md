@@ -11,3 +11,7 @@
 - Test at least 100 simultaneous order submissions (three bursts, p95 within six seconds and p99 below ten seconds, plus a 30-minute sustained trial) through an isolated TLS proxy in isolated staging with PostgreSQL, Redis, realistic receipts and stock reconciliation. Unit tests and synthetic queue timings cannot establish capacity. Never generate load on production.
 
 - Revalidate menu data on each read, including bulk writes. Keep checkout prices, stock, payment destinations and order decisions authoritative in the database. Test sellout, restock and price changes with a warm cache.
+
+## Normal deployment and receipt limits
+Read the backend deploy/README.md standard release section first. Run `python3 deploy/release.py doctor` then `python3 deploy/release.py ship` from the backend root on local Ubuntu. Stop on failure. Keep the legacy certificate switch off. The server gets source exclusively through its GitHub pull launcher. Only locally built compressed Docker images travel from the workstation. Never expose secrets or remove runtime data.
+All new order, reservation and seller billing receipts are processed on the client. Prefer 100–200 KB, accept smaller clear images, cap at 300,000 bytes. Keep the exact accepted file and preserve existing proofs. Verify text readability and byte integrity with synthetic data in isolated staging. Native app distribution is separate from the website.

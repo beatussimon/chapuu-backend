@@ -4,6 +4,7 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -143,18 +144,80 @@ test "$(stat -c %a "$live")" = 600
        f'test "$(git -C chapuu-web-frontend rev-parse HEAD)" = {web}')
 
 
+def workstation():
+    if Path(ROOT).exists() or os.environ.get("SSH_CONNECTION"):
+        raise SystemExit("Launch from the local workstation only")
+    if not output("node", "--version").startswith("v22."):
+        raise SystemExit("Select Node 22 in the local Ubuntu shell before releasing")
+    if Path("/mnt/c").is_mount():
+        if shutil.disk_usage("/mnt/c").free < 1536 * 1024**2:
+            raise SystemExit("Free space on Windows C: is below the 1.5 GiB staging reserve")
+        # The large npm install should not grow the Windows virtual disk.
+        if "TMPDIR" not in os.environ and shutil.disk_usage("/dev/shm").free > 3 * 1024**3:
+            os.environ["TMPDIR"] = "/dev/shm"
+    os.environ.update(GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND=(
+        "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15"))
+
+
+def production_ssh():
+    host = os.environ.get("CHAPUU_HOST") or (BACK.parent / ".chapuu-host").read_text().strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]+", host):
+        raise SystemExit("Set CHAPUU_HOST to the approved production host")
+    return ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15",
+            "-o", "IdentitiesOnly=yes", "-i", str(Path.home()/".ssh/LightsailDefaultKey-ap-south-1-chapuu.pem"),
+            "ubuntu@" + host]
+
+
+def preflight(revs, ssh):
+    for name in ("gpg", "openssl", "gpgconf", "gzip", "tar"):
+        if not shutil.which(name):
+            raise SystemExit(f"Missing local command: {name}")
+    for repo, sha in revs.items():
+        run("git", "push", "--dry-run", "origin", f"{sha}:refs/heads/master", cwd=repo)
+    # Read-only counterpart of the activation checks. Recheck on the actual pull.
+    remote = f"set -eu; cd {ROOT}; " + r"""
+test -x pull.sh
+test "$(uname -m)" = x86_64
+test "$(df -Pk "$HOME" | awk 'NR==2 {print $4}')" -gt 4194304
+test -s chapuu-backend/deploy/.env
+cert=deploy/traefik/letsencrypt/acme.json
+sudo -n test -s "chapuu-backend/$cert"
+test "$(stat -c %a "chapuu-backend/$cert")" = 600
+test -z "$(git -C chapuu-backend ls-files -- "$cert")"
+for repo in chapuu-backend chapuu-web-frontend; do
+    test "$(git -C "$repo" branch --show-current)" = master
+    changes=$(git -C "$repo" status --porcelain --untracked-files=all)
+    test -z "$changes"
+    git -C "$repo" rev-parse HEAD
+done
+"""
+    live = output(*ssh, remote).splitlines()
+    if len(live) != len(revs) or any(not re.fullmatch("[a-f0-9]{40}", sha) for sha in live):
+        raise SystemExit("Could not verify both live revisions")
+    for (repo, sha), old in zip(revs.items(), live):
+        run("git", "merge-base", "--is-ancestor", old, sha, cwd=repo)
+        print(f"{repo.name} {old[:10]} -> {sha[:10]}", flush=True)
+    print("Preflight passed. No source or services changed.", flush=True)
+
+
+def web_tests(root):
+    tests = sorted(str(path.relative_to(root)) for path in (root / "src").rglob("*.test.*")
+                   if path.suffix in {".js", ".mjs", ".cjs"})
+    if not tests:
+        raise SystemExit("No web tests discovered")
+    run("node", "--test", *tests, cwd=root)
+
+
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["check", "push", "deploy"], default="check", nargs="?")
+    parser = argparse.ArgumentParser(description="Local Ubuntu release driver. Read deploy/README.md before publishing.")
+    parser.add_argument("action", choices=["doctor", "check", "capacity", "push", "deploy", "ship"], default="check", nargs="?")
     parser.add_argument("--migrate-acme", action="store_true",
                         help="Legacy bind mount only, after verified off-host recovery and drift review")
     args = parser.parse_args()
     if args.migrate_acme and args.action != "deploy":
         parser.error("--migrate-acme requires deploy")
-    if Path(ROOT).exists() or os.environ.get("SSH_CONNECTION"):
-        raise SystemExit("Launch from the local workstation only")
-    if args.action == "deploy":
-        # Check before building or publishing either revision.
+    workstation()
+    if args.action in ("doctor", "deploy", "ship"):
         if subprocess.run(["ssh-add", "-l"], stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL).returncode:
             raise SystemExit("Deployment requires an SSH agent with a loaded identity")
@@ -170,14 +233,24 @@ def main():
     if os.environ.get("BUILDKIT_HOST") or os.environ.get("BUILDX_BUILDER"):
         raise SystemExit("Clear custom builders and run with local Docker")
     run("docker", "info", "--format", "{{.OSType}}")
+    if args.action in ("doctor", "deploy", "ship"):
+        ssh = production_ssh()
+        if not args.migrate_acme:
+            preflight(revs, ssh)
+        if args.action == "doctor":
+            return
+    if args.action in ("capacity", "ship"):
+        run("node", "-e", "require('playwright')", cwd=WEB)
+    run("python3", "-m", "unittest", "deploy.test_release")
+    for script in ("activate.sh", "backup-verify.sh", "capacity.sh"):
+        run("bash", "-n", "deploy/" + script)
     # Never replace the developer's working node_modules or read local .env files.
     with tempfile.TemporaryDirectory(prefix="chapuu-verify-") as tmp:
         verify = Path(tmp) / "frontend"
         export_tree(WEB, web, verify)
         run("npm", "ci", "--no-fund", "--no-audit", cwd=verify)
         run("npm", "run", "build", "--", "--force", "--concurrency=1", cwd=verify)
-        run("node", "--test", "src/pages/tvBoard.test.mjs", "src/utils/productOptions.test.js",
-            cwd=verify / "apps/web")
+        web_tests(verify / "apps/web")
     with tempfile.TemporaryDirectory(prefix="chapuu-release-") as tmp:
         scratch = Path(tmp)
         for (repo, sha), tag in zip(revs.items(), images):
@@ -188,17 +261,17 @@ def main():
         run("docker", "run", "--rm", "--network=none", images[1], "nginx", "-t")
         if args.action == "check":
             return
+        if args.action in ("capacity", "ship"):
+            run("bash", "deploy/capacity.sh", images[0])
+            if args.action == "capacity":
+                return
+            preflight(revs, ssh)
+        if args.action in ("deploy", "ship") and not args.migrate_acme:
+            print("Verifying off-host recovery before publishing", flush=True)
+            run("bash", "deploy/backup-verify.sh", images[0])
         publish(revs)
         if args.action == "push":
             return
-        host = os.environ.get("CHAPUU_HOST", "")
-        if not host:
-            host = (BACK.parent / ".chapuu-host").read_text().strip()
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]+", host):
-            raise SystemExit("Set CHAPUU_HOST to the approved production host")
-        ssh = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15",
-               "-o", "IdentitiesOnly=yes", "-i", str(Path.home()/".ssh/LightsailDefaultKey-ap-south-1-chapuu.pem"),
-               "ubuntu@" + host]
         archive = scratch / "images.tar.gz"
         with archive.open("wb") as out:
             with subprocess.Popen(["docker", "save", *images], stdout=subprocess.PIPE) as save:
@@ -216,6 +289,8 @@ def main():
         with archive.open("rb") as stream:
             run(*ssh, f"cd {ROOT}/chapuu-backend/deploy && bash activate.sh {api} {web} {digest}",
                 stdin=stream)
+        run("python3", "deploy/smoke.py")
+        print(f"Activated and verified {api} {web}")
 
 
 if __name__ == "__main__":

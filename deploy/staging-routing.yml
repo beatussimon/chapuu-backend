@@ -1,0 +1,25 @@
+tls:
+  certificates:
+    - certFile: /check/test.pem
+      keyFile: /check/test.key
+http:
+  routers:
+    orders:
+      entryPoints: [websecure]
+      rule: "Host(`edge.test`) && Path(`/api/orders/`) && Method(`POST`)"
+      priority: 15
+      service: orders
+      tls: {}
+      middlewares: [checkout-rate-limit, checkout-inflight, gzip-compress, security-headers]
+    api:
+      entryPoints: [websecure]
+      rule: "Host(`edge.test`) && PathPrefix(`/api/`)"
+      priority: 10
+      service: orders
+      tls: {}
+      middlewares: [api-rate-limit, gzip-compress, security-headers]
+  services:
+    orders:
+      loadBalancer:
+        servers:
+          - url: "http://checkout:8000"
