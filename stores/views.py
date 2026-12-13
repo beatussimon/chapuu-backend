@@ -197,10 +197,19 @@ class NoticeViewSet(viewsets.ModelViewSet):
         events = OrderEventLog.objects.filter(scope).annotate(
             own_action=Case(When(performed_by=user, then=Value(True)), default=Value(False), output_field=BooleanField())
         )
-        return Response({
-            'has_live_order': user.role == 'CUSTOMER' and user.orders.exclude(state__in=[
+        # Replace the old exists() check with one bounded summary query.
+        # A seventh row signals overflow without a count or per-order lookups.
+        live = []
+        if user.role == 'CUSTOMER':
+            live = list(user.orders.exclude(state__in=[
                 Order.State.COMPLETED, Order.State.CANCELLED, Order.State.EXPIRED, Order.State.REFUNDED,
-            ]).exists(),
+            ]).order_by('-id').values(
+                'id', 'state', 'fulfillment_mode', 'scheduled_time', store_name=F('store__name'),
+            )[:7])
+        return Response({
+            'has_live_order': bool(live),
+            'live_orders': live[:6],
+            'more_live_orders': len(live) > 6,
             'notices': notices.values('id', 'title', 'message', 'created_at')[:50],
             'events': events.order_by('-id').values(
                 'id', 'order_id', 'new_state', 'created_at', 'order__store__name', 'order__fulfillment_mode', 'own_action',
