@@ -30,6 +30,17 @@ class LiveMenuTests(TestCase):
         self.stock, _ = InventoryStock.objects.update_or_create(
             product=self.item, defaults={'quantity': 3})
 
+    def test_public_product_detail_includes_current_branch_without_prior_search(self):
+        url = reverse('product-detail', args=[self.item.public_id])
+        data = self.client.get(url).json()
+        self.assertEqual(data['store_id'], self.store.pk)
+        self.assertEqual(data['store_name'], self.store.name)
+        self.assertEqual(data['store_is_open'], self.store.is_open)
+        Store.objects.filter(pk=self.store.pk).update(name='New branch', is_open=False)
+        data = self.client.get(url).json()
+        self.assertEqual(data['store_name'], 'New branch')
+        self.assertIs(data['store_is_open'], False)
+
     def test_product_favorites_are_private_and_follow_stock(self):
         url = reverse('product-favorite', args=[self.item.pk])
         listing = reverse('product-list')

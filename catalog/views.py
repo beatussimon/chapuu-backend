@@ -113,6 +113,13 @@ class ProductViewSet(PublicLookupMixin, viewsets.ModelViewSet):
         if category_id is not None:
             queryset = queryset.filter(category_id=category_id)
             
+        if self.action == 'retrieve':
+            # The detail view must stand alone when opened by a public link.
+            queryset = queryset.annotate(
+                store_name=F('store__name'), store_is_open=F('store__is_open'),
+                store_is_business=F('store__owner__is_business'),
+            )
+
         if self.action in ('list', 'retrieve'):
             from catalog.stats_views import annotate_product_reviews
             return annotate_product_reviews(queryset.select_related('category', 'stock'))
