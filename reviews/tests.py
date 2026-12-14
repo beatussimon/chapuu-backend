@@ -118,7 +118,7 @@ class StoreReviewSerializerTestCase(TestCase):
         self.assertIn('comment', serializer.errors)
         self.assertEqual(str(serializer.errors['comment'][0]), "Comment text is required when leaving a review.")
 
-    def test_serializer_includes_customer_name_and_profile_picture(self):
+    def test_public_review_name_matches_private_preview(self):
         # Set up customer name
         self.customer.first_name = "John"
         self.customer.last_name = "Doe"
@@ -134,8 +134,14 @@ class StoreReviewSerializerTestCase(TestCase):
         serializer = StoreReviewSerializer(review)
         data = serializer.data
         
-        self.assertEqual(data['customer_name'], "John Doe")
-        self.assertIn('customer_profile_picture', data)
+        self.assertEqual(data['customer_name'], "John D.")
+        self.assertNotIn('customer_profile_picture', data)
+        self.assertNotIn('customer_username', data)
+        api = APIClient()
+        api.force_authenticate(self.customer)
+        self.assertEqual(api.get('/api/auth/users/me/').data['review_display_name'], data['customer_name'])
+        self.customer.first_name = ''
+        self.assertEqual(StoreReviewSerializer(review).data['customer_name'], 'Anonymous')
 
 
 class StoreReviewAPITests(TestCase):

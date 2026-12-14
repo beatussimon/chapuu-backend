@@ -272,6 +272,12 @@ class OrderSerializer(serializers.ModelSerializer):
         if (fulfillment_mode == Order.FulfillmentMode.RESERVATION) != bool(data.get('reservation')):
             raise serializers.ValidationError('Choose a confirmed reservation first.')
 
+        if self.instance is None and data.get('table'):
+            selected = data['table']
+            if (fulfillment_mode != Order.FulfillmentMode.DINE_IN or not selected.is_active
+                    or selected.store_id != data['store'].pk):
+                raise serializers.ValidationError({'table': 'Choose an active table at this store.'})
+
         # Dine-in Table validation based on store settings
         if fulfillment_mode == Order.FulfillmentMode.DINE_IN:
             store = data.get('store')

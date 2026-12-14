@@ -58,6 +58,18 @@ class OrderAllergyTests(TestCase):
         self.assertIn('allergy_note', reply.data)
         self.assertFalse(Order.objects.exists())
 
+    def test_scanned_table_must_be_active_and_match_the_store(self):
+        from stores.models import Table
+        other = Store.objects.create(name='Other', owner=self.owner)
+        wrong = Table.objects.create(store=other, number='1')
+        inactive = Table.objects.create(store=self.store, number='2', is_active=False)
+        right = Table.objects.create(store=self.store, number='3')
+        for table in (wrong, inactive):
+            response = self.submit(table=table.pk, fulfillment_mode='DINE_IN')
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('table', response.data)
+        self.assertEqual(self.submit(table=right.pk, fulfillment_mode='DINE_IN').status_code, 201)
+
     def test_order_visibility(self):
         order = Order.objects.create(
             store=self.store, customer=self.customer, state=Order.State.PREPARING,

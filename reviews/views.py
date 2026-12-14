@@ -43,7 +43,7 @@ class StoreReviewViewSet(PublicLookupMixin, viewsets.ModelViewSet):
         product_id = self.request.query_params.get('product', None)
         store_id = self.request.query_params.get('store', None)
         
-        queryset = StoreReview.objects.all()
+        queryset = StoreReview.objects.select_related('customer', 'product')
         if product_id is not None:
             queryset = queryset.filter(product_id=product_id)
         elif store_id is not None:

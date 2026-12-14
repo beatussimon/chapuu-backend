@@ -1,15 +1,21 @@
 from rest_framework import serializers
 from reviews.models import StoreReview
 
+def review_display_name(user):
+    first = (user.first_name or '').strip().split() if user else []
+    if not first:
+        return 'Anonymous'
+    last = (user.last_name or '').strip()
+    return first[0] + (' ' + last[0].upper() + '.' if last else '')
+
+
 class StoreReviewSerializer(serializers.ModelSerializer):
-    customer_username = serializers.SerializerMethodField()
     customer_name = serializers.SerializerMethodField()
-    customer_profile_picture = serializers.SerializerMethodField()
     product_name = serializers.CharField(source='product.name', read_only=True)
 
     class Meta:
         model = StoreReview
-        fields = ('id', 'public_id', 'store', 'customer_username', 'customer_name', 'customer_profile_picture',
+        fields = ('id', 'public_id', 'store', 'customer_name',
                   'order', 'product', 'product_name', 'rating', 'comment', 'created_at')
         extra_kwargs = {'order': {'write_only': True}}
 
@@ -56,30 +62,5 @@ class StoreReviewSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Comment text is required when leaving a review.")
         return value
 
-    def get_customer_username(self, obj):
-        try:
-            if obj.customer:
-                return obj.customer.username
-        except Exception:
-            pass
-        return "Anonymous"
-
     def get_customer_name(self, obj):
-        try:
-            if obj.customer:
-                full_name = f"{obj.customer.first_name} {obj.customer.last_name}".strip()
-                return full_name if full_name else obj.customer.username
-        except Exception:
-            pass
-        return "Anonymous"
-
-    def get_customer_profile_picture(self, obj):
-        try:
-            if obj.customer and obj.customer.profile_picture:
-                request = self.context.get('request')
-                if request is not None:
-                    return request.build_absolute_uri(obj.customer.profile_picture.url)
-                return obj.customer.profile_picture.url
-        except Exception:
-            pass
-        return None
+        return review_display_name(obj.customer)

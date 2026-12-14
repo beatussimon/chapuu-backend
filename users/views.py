@@ -152,6 +152,13 @@ class CustomerRegistrationView(generics.CreateAPIView):
         headers = self.get_success_headers(serializer.data)
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
+def _my_profile(serializer):
+    from reviews.serializers import review_display_name
+    return Response({
+        **serializer.data, 'review_display_name': review_display_name(serializer.instance),
+    }, headers={'Cache-Control': 'private, no-store'})
+
+
 class CurrentUserView(views.APIView):
     """
     Endpoint to get current authenticated user's profile details.
@@ -160,13 +167,13 @@ class CurrentUserView(views.APIView):
 
     def get(self, request):
         serializer = UserSerializer(request.user, context={'request': request})
-        return Response(serializer.data)
+        return _my_profile(serializer)
 
     def patch(self, request):
         serializer = UserSerializer(request.user, data=request.data, partial=True, context={'request': request})
         serializer.is_valid(raise_exception=True)
         serializer.save()
-        return Response(serializer.data)
+        return _my_profile(serializer)
 
 from users.models import PushDevice
 
