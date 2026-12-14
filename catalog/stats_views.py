@@ -6,6 +6,7 @@ from rest_framework import permissions, serializers, viewsets
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 
+from catalog.dietary import DietParameters, filter_diet
 from catalog.models import Category, Product, RecipeIngredient
 from catalog.recommendations import score_stores
 from catalog.thumbnails import product_thumbnail_url
@@ -14,7 +15,8 @@ from reviews.models import StoreReview
 from stores.models import Store
 
 
-class BillboardParameters(serializers.Serializer):
+class BillboardParameters(DietParameters):
+    choices = serializers.BooleanField(default=False)
     collection = serializers.ChoiceField(choices=['quick', 'popular', 'rated'], required=False)
     lat = serializers.FloatField(min_value=-90, max_value=90, required=False)
     lng = serializers.FloatField(min_value=-180, max_value=180, required=False)
@@ -80,7 +82,7 @@ def billboard_products(filters):
     unavailable_recipe = RecipeIngredient.objects.filter(product_id=OuterRef('pk')).filter(
         Q(ingredient__stock__isnull=True) | Q(ingredient__stock__quantity__lt=F('quantity_required')),
     )
-    products = Product.objects.select_related('store').filter(
+    products = Product.objects.select_related('store', 'category').filter(
         is_active=True, store__is_active=True, store__billing_paused=False,
     ).filter(
         Q(requires_inventory=False) | Q(stock__quantity__gte=1),
@@ -106,7 +108,7 @@ def billboard_products(filters):
         matching = categories.filter(Q(pk__in=roots) | Q(parent_id__in=roots))
         products = products.filter(category_id__in=matching)
 
-    return locate_queryset(products, filters, 'store__')
+    return locate_queryset(filter_diet(products, filters), filters, 'store__')
 
 
 def collection_products(products, collection, filters):
@@ -143,6 +145,10 @@ def serialize_food_item(product, request):
         'public_id': str(product.public_id),
         'slug': product.slug,
         'name': product.name,
+        'category_public_id': str(product.category.public_id) if product.category_id else None,
+        'category_name': product.category.name if product.category_id else 'Uncategorized',
+        'is_vegetarian': product.is_vegetarian or product.is_vegan,
+        'is_vegan': product.is_vegan,
         'store_id': product.store_id,
         'store_name': product.store.name,
         'store_handle': product.store.handle,
@@ -187,6 +193,25 @@ def billboard_top_stores(stores, filters, request):
     ]
 
 
+def preference_choices(products):
+    # Use the same distance, availability and stock checks as the feed.
+    # Return category names for food, specific products within beverage groups.
+    from catalog.dietary import beverage_categories
+    drinks = beverage_categories()
+    food = products.exclude(drinks).exclude(category_id=None).order_by(
+        'category__name', 'category__public_id',
+    ).values_list('category__public_id', 'category__name').distinct()[:24]
+    beverages = products.filter(drinks).order_by(
+        'name', 'public_id',
+    ).values_list('public_id', 'name')[:24]
+
+    def options(rows):
+        return [{'id': str(key), 'name': name} for key, name in rows]
+
+    return Response({'foods': options(food), 'drinks': options(beverages)},
+                    headers={'Cache-Control': 'private, no-store'})
+
+
 class BillboardStatsViewSet(viewsets.ViewSet):
     permission_classes = [permissions.AllowAny]
 
@@ -195,6 +220,10 @@ class BillboardStatsViewSet(viewsets.ViewSet):
         parameters.is_valid(raise_exception=True)
         filters = parameters.validated_data
         products = billboard_products(filters)
+        if filters['choices']:
+            if 'lat' not in filters:
+                raise serializers.ValidationError('Location required.')
+            return preference_choices(products)
         if 'collection' in filters:
             paginator = BillboardPagination()
             collection = collection_products(products, filters['collection'], filters)
@@ -211,6 +240,8 @@ class BillboardStatsViewSet(viewsets.ViewSet):
             )
         }
         active_stores = Store.objects.filter(is_active=True, billing_paused=False)
+        if 'diet' in filters:
+            active_stores = active_stores.filter(pk__in=products.order_by().values('store_id'))
         return Response({
             'metrics': {
                 'total_stores': active_stores.count(),

@@ -97,6 +97,7 @@ class OrderSerializer(serializers.ModelSerializer):
     table_number = serializers.CharField(source='table.number', read_only=True)
     customer_name = serializers.CharField(source='customer.username', read_only=True)
     customer_display_name = serializers.SerializerMethodField()
+    allergy_note = serializers.CharField(max_length=200, required=False, allow_blank=True)
     customer_contact = serializers.SerializerMethodField()
     reservation_time = serializers.SerializerMethodField()
     reservation_status = serializers.SerializerMethodField()
@@ -120,7 +121,7 @@ class OrderSerializer(serializers.ModelSerializer):
         model = Order
         fields = [
             'id', 'public_id', 'code', 'store_handle', 'settlement', 'store', 'store_name', 'store_is_business', 'store_image', 'store_phone', 'store_latitude', 'store_longitude', 'store_location', 'store_directions', 'customer', 'customer_name', 'customer_display_name', 'customer_contact', 'table', 'table_number', 'reservation', 'reservation_time', 'reservation_status', 'reservation_guest_count', 'state',
-            'fulfillment_mode', 'customer_phone', 'delivery_location', 'delivery_latitude', 'delivery_longitude', 'delivery_directions', 'total_amount', 'discount_amount', 'discount_percent', 'expected_discount', 'pos_custom_items', 'delivery_fee', 'delivery_fee_status', 'created_at',
+            'fulfillment_mode', 'allergy_note', 'customer_phone', 'delivery_location', 'delivery_latitude', 'delivery_longitude', 'delivery_directions', 'total_amount', 'discount_amount', 'discount_percent', 'expected_discount', 'pos_custom_items', 'delivery_fee', 'delivery_fee_status', 'created_at',
             'updated_at', 'scheduled_time', 'is_instant_payment', 'items', 'payment_message', 'payment_receipt', 'has_review', 'review_details', 'reviewed_products', 'feedback',
             'delivery_code', 'delivery_code_attempts', 'is_locked', 'is_suspicious', 'prep_time_option', 'scheduled_start_time',
             'reschedule_requested_time', 'reschedule_requested_start_time', 'reschedule_status', 'reschedule_rejection_reason', 'reschedule_count', 'reschedule_request_count', 'reschedule_requests'
@@ -241,6 +242,13 @@ class OrderSerializer(serializers.ModelSerializer):
 
     def validate(self, data):
         is_instant = data.get('is_instant_payment', False)
+        if 'allergy_note' in data:
+            user = getattr(self.context.get('request'), 'user', None)
+            if (self.instance is not None or is_instant or not user or not user.is_authenticated
+                    or not user.is_active or user.role != 'CUSTOMER' or user.is_superuser):
+                raise serializers.ValidationError({
+                    'allergy_note': 'Only customers can share an allergy note at checkout.'
+                })
         fulfillment_mode = data.get('fulfillment_mode', '')
         payment_message = data.get('payment_message', '').strip() if data.get('payment_message') else ''
 
@@ -511,11 +519,30 @@ class OrderSerializer(serializers.ModelSerializer):
 
         InventoryStock.objects.bulk_update(stocks, ['quantity'])
 
+    @staticmethod
+    def _may_read_allergy_note(user, order):
+        if (not user or not user.is_authenticated or not user.is_active or user.is_superuser
+                or order.is_instant_payment or not order.allergy_note):
+            return False
+        if user.role == 'CUSTOMER':
+            return user.pk == order.customer_id
+        # This is preparation information, not a permanent part of staff history.
+        from orders.staff import STAFF_STATES
+        if order.state not in STAFF_STATES['CHEF']:
+            return False
+        if user.role == 'SELLER':
+            return user.pk == order.store.owner_id
+        return (user.role == 'CHEF' and user.employed_store_id == order.store_id
+                and not (order.state == Order.State.READY
+                         and order.fulfillment_mode == Order.FulfillmentMode.DELIVERY))
+
     def to_representation(self, instance):
         representation = super().to_representation(instance)
         if representation.get('payment_receipt'):
             representation['payment_receipt'] = f'/api/orders/{instance.public_id}/proof/'
         user = getattr(self.context.get('request'), 'user', None)
+        if not self._may_read_allergy_note(user, instance):
+            representation.pop('allergy_note', None)
         if not (user and user.is_authenticated and user.pk == instance.customer_id
                 and not instance.is_instant_payment
                 and instance.state in (Order.State.READY, Order.State.OUT_FOR_DELIVERY)):
@@ -566,11 +593,13 @@ class DeliveryOrderSerializer(serializers.ModelSerializer):
 
 
 class KitchenOrderSerializer(OrderSerializer):
+    allergy_note = serializers.CharField(read_only=True)
+
     class Meta(OrderSerializer.Meta):
         fields = ['id', 'public_id', 'code', 'store_handle', 'store', 'store_name', 'store_is_business', 'state', 'fulfillment_mode', 'items', 'table_number',
                   'pos_custom_items', 'created_at', 'updated_at', 'scheduled_time', 'scheduled_start_time',
                   'reservation_time', 'reservation_guest_count', 'reservation_status', 'is_locked',
-                  'is_instant_payment', 'total_amount', 'customer_display_name']
+                  'is_instant_payment', 'total_amount', 'customer_display_name', 'allergy_note']
         read_only_fields = fields
 
 

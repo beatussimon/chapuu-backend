@@ -70,6 +70,18 @@ class User(AbstractUser):
     def __str__(self):
         return f"{self.username} ({self.role})"
 
+class CustomerPreferences(models.Model):
+    # Separate from User so profile, seller, staff and admin serializers cannot
+    # include dietary data by selecting or serializing customer records.
+    user = models.OneToOneField(User, on_delete=models.CASCADE, primary_key=True, related_name='+')
+    foods = models.JSONField(default=list, blank=True)
+    drinks = models.JSONField(default=list, blank=True)
+    radius_km = models.PositiveSmallIntegerField(default=5)
+    diet = models.CharField(max_length=10, default='any')
+    allergies = models.JSONField(default=list, blank=True)
+    other_allergy = models.CharField(max_length=60, blank=True)
+
+
 class PushDevice(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='push_devices')
     push_token = models.CharField(max_length=255, unique=True)

@@ -40,6 +40,7 @@ from django.http import JsonResponse
 from django.db import connection
 from django.shortcuts import redirect
 from users.throttles import LoginRateThrottle
+from users.preferences import CustomerPreferencesView
 from users.appearance import AppearanceView
 
 def root_redirect(request):
@@ -112,6 +113,7 @@ urlpatterns = [
     path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
     path('api/register/', CustomerRegistrationView.as_view(), name='api_register'),
     path('api/auth/users/me/', CurrentUserView.as_view(), name='current_user'),
+    path('api/auth/users/me/preferences/', CustomerPreferencesView.as_view(), name='customer_preferences'),
     path('api/auth/users/me/favorites/', UserFavoritesView.as_view(), name='user_favorites'),
     path('api/auth/devices/', PushDeviceRegisterView.as_view(), name='auth_devices'),
     path('api/p/<uuid:pk>/', product_share, name='product-share'),

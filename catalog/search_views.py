@@ -12,6 +12,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from catalog.dietary import DietParameters, filter_diet
 from catalog.models import Category, Product
 from catalog.recommendations import score_products, score_stores
 from catalog.serializers import CategorySerializer, ProductSerializer
@@ -38,7 +39,7 @@ def active_catalog(kind):
     )
 
 
-class SearchParameters(serializers.Serializer):
+class SearchParameters(DietParameters):
     q = serializers.CharField(max_length=255, allow_blank=True, default='')
     type = serializers.ChoiceField(choices=['all', 'products', 'stores', 'categories'], default='all')
     lat = serializers.FloatField(min_value=-90, max_value=90, required=False)
@@ -115,6 +116,7 @@ class UniversalSearchView(APIView):
             stores = stores.filter(pk__in=eligible_store_ids)
 
         products = active_catalog('product').filter(store_id__in=eligible_store_ids).order_by('pk')
+        products = filter_diet(products, filters)
         categories = active_catalog('category').filter(
             Q(store__isnull=True) | Q(store_id__in=eligible_store_ids)
         ).order_by('pk')
@@ -157,6 +159,10 @@ class UniversalSearchView(APIView):
         ))
         if 'max_prep' in filters:
             products = products.filter(search_prep_time__lte=filters['max_prep'])
+
+        if 'diet' in filters:
+            stores = stores.filter(pk__in=products.order_by().values('store_id'))
+            categories = categories.filter(pk__in=products.order_by().values('category_id'))
 
         scoring_radius = radius or 2.0
         end = offset + limit

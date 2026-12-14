@@ -41,6 +41,8 @@ class Order(models.Model):
     fulfillment_mode = models.CharField(max_length=20, choices=FulfillmentMode.choices)
     
     customer_phone = models.CharField(max_length=50, blank=True, null=True)
+    # Shared explicitly at checkout. Never populate this from customer preferences.
+    allergy_note = models.CharField(max_length=200, blank=True, default='', editable=False)
     delivery_location = models.TextField(blank=True, null=True)
     delivery_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True,
         help_text="Customer's GPS latitude captured at checkout")

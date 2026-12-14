@@ -24,6 +24,7 @@ class ProductSerializer(serializers.ModelSerializer):
             'id', 'public_id', 'slug', 'store', 'store_id', 'store_name', 'store_is_business', 'store_is_open', 'category', 'category_name', 'name', 'description',
             'price', 'volume_prices', 'discount_percent', 'discount_starts_at', 'discount_ends_at',
             'image', 'image_url', 'thumbnail_url', 'image2', 'image2_url', 'requires_inventory', 'requires_kitchen',
+            'is_vegetarian', 'is_vegan',
             'estimated_prep_time_minutes', 'options', 'is_active', 'created_at',
             'stock_quantity', 'computed_is_available', 'avg_rating', 'review_count'
         ]
@@ -35,6 +36,10 @@ class ProductSerializer(serializers.ModelSerializer):
         store = attrs.get('store')
         if request and store and request.user.role == 'SELLER' and store.owner_id != request.user.pk:
             raise PermissionDenied('Manage products only in your own store.')
+        if attrs.get('is_vegan'):
+            attrs['is_vegetarian'] = True
+        elif attrs.get('is_vegetarian') is False:
+            attrs['is_vegan'] = False
         validate_discount_window(attrs, self.instance)
         if 'volume_prices' in attrs or 'price' in attrs:
             tiers = attrs.get('volume_prices', getattr(self.instance, 'volume_prices', []))

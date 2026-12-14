@@ -8,6 +8,7 @@ from PIL import Image
 from catalog.thumbnails import product_thumbnail, thumbnail_version
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from catalog.dietary import DietParameters, filter_diet
 from catalog.models import Product, Category, InventoryStock, Ingredient, RecipeIngredient, StockAdjustmentLog
 from catalog.serializers import ProductSerializer, CategorySerializer, InventoryStockSerializer, IngredientSerializer, RecipeIngredientSerializer
 from decimal import Decimal, InvalidOperation
@@ -76,6 +77,10 @@ class ProductViewSet(PublicLookupMixin, viewsets.ModelViewSet):
         ):
             return Response([])
         queryset = self.filter_queryset(self.get_queryset())
+        if 'diet' in request.query_params:
+            params = DietParameters(data=request.query_params.dict())
+            params.is_valid(raise_exception=True)
+            queryset = filter_diet(queryset, params.validated_data)
         if store_id:
             queryset = queryset.order_by('-created_at', '-pk')
         user = request.user

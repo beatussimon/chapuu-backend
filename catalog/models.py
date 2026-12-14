@@ -56,6 +56,8 @@ class Product(models.Model):
     
     requires_inventory = models.BooleanField(default=False)
     requires_kitchen = models.BooleanField(default=False)
+    is_vegetarian = models.BooleanField(default=False)
+    is_vegan = models.BooleanField(default=False)
     estimated_prep_time_minutes = models.PositiveIntegerField(default=0)
     options = models.JSONField(default=list, blank=True, help_text="Configurable option groups, e.g. sauces, sides, seasoning")
     
@@ -76,6 +78,12 @@ class Product(models.Model):
         return nearest if abs(price - nearest) < Decimal('0.05') else price
 
     def save(self, *args, **kwargs):
+        fields = kwargs.get('update_fields')
+        if fields is None or {'is_vegan', 'is_vegetarian'}.intersection(fields):
+            if self.is_vegan:
+                self.is_vegetarian = True
+                if fields is not None:
+                    kwargs['update_fields'] = set(fields) | {'is_vegetarian'}
         if self.price is not None:
             self.price = self.normalized_price(self.price)
 
