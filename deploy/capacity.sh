@@ -92,6 +92,12 @@ run_trial() (
       docker exec "$id" cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events /sys/fs/cgroup/cpu.stat || true
       docker logs "$id" > "$t/api100.log" 2>&1 || true
       docker stop --timeout 6 "$id" >/dev/null || true
+      # A stopped --rm container can retain its volume until Docker finishes removal.
+      # Never force detachment or reuse receipts from an earlier trial.
+      for attempt in {1..20}; do
+          if docker volume rm "$id-files" >/dev/null 2>&1; then return 0; fi
+          sleep 0.5
+      done
       docker volume rm "$id-files" >/dev/null
   }
   space_guard() {
