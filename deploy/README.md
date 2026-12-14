@@ -2,6 +2,8 @@
 
 Run the commands from the **local Ubuntu workstation** with Python 3.10+, Docker Engine, Compose V2, Node 22 and a working SSH agent. Keep the two repositories next to each other. The backend contains the release driver for both.
 
+The local client directory and GitHub repository are both named `chapuu-clients`. The existing Lightsail checkout remains at `chapuu-web-frontend` for compatibility with its `pull.sh` launcher. Verify its Git remote before the next release.
+
 ## Standard production release
 
 The legacy certificate transition is complete. Use local Ubuntu with the backend and frontend next to one another. Keep the Docker engine on the local Unix socket. Select Node 22 and use an SSH agent unlocked in the owner's private terminal. Never paste a passphrase in chat. Report the revision pair in the release summary, including any other features already committed on master.
@@ -11,13 +13,13 @@ From the backend root, run these commands in order. Stop on any failure.
 ```bash
 set -euo pipefail
 git status --short --branch
-git -C ../chapuu-web-frontend status --short --branch
+git -C ../chapuu-clients status --short --branch
 python3 deploy/release.py doctor
 python3 deploy/release.py ship
 ```
 
 - `doctor` verifies clean master branches, GitHub push access with dry runs, the local Docker endpoint and the current Lightsail repositories, fast-forward ancestry, architecture, disk space, certificate and launcher. It changes no services.
-- `ship` performs a full release. It repeats the preflight, runs the release tests, exports clean Git snapshots, builds web, iOS and Android bundles, discovers web tests, builds tagged Linux amd64 images locally, checks nginx and SQLite, and runs `capacity`. It then verifies a fresh encrypted off-host backup, publishes both tested revisions to GitHub, checks the remote tips, runs the server's existing pull launcher, transfers only the compressed Docker images, activates without building or pulling images, and verifies both public hosts and the WebSocket endpoint.
+- `ship` performs a full release. It repeats the preflight, runs the release tests, exports clean Git snapshots, builds the current client workspaces, discovers web tests, builds tagged Linux amd64 images locally, checks nginx and SQLite, and runs `capacity`. It then verifies a fresh encrypted off-host backup, publishes both tested revisions to GitHub, checks the remote tips, runs the server's existing pull launcher, transfers only the compressed Docker images, activates without building or pulling images, and verifies both public hosts and the WebSocket endpoint.
 - `capacity` is a standalone local rehearsal. It requires eight available logical CPUs with indices 0 through 7, local PostgreSQL 16 Alpine, Redis 7 Alpine and Traefik v2.11 images, and Playwright with Chromium. The script creates its own TLS certificate, isolated Docker network, synthetic PostgreSQL, Redis services and synthetic receipt. It checks PostgreSQL tests and race cases, three 100-order bursts, three 200-order bursts and a 30-minute sustained run. It stops when Windows free space drops below 1.5 GiB. Keep the workstation awake. Never point the generator at production.
 - Install the local browser test tools once if needed. Use `npm install --prefix "$HOME/.local/share/chapuu-tests" --no-save playwright@1.61.0` and `"$HOME/.local/share/chapuu-tests/node_modules/.bin/playwright" install chromium`. In each release shell set `export NODE_PATH="$HOME/.local/share/chapuu-tests/node_modules"` if Playwright is installed there.
 - The encrypted database, media and runtime archives and checksums stay in `~/chapuu-backups`. The matching recovery key stays separately in `~/.config/chapuu-recovery`. Preserve both locations. Restore testing uses network-isolated disposable PostgreSQL and memory-backed storage. A larger database or media archive may require increasing the isolated restore volume limits. Never skip a failed restore.
@@ -45,7 +47,7 @@ checks on the individual resources independent of this presentation setting.
 
 | Local command from chapuu-backend | Effect |
 | --- | --- |
-| `python3 deploy/release.py check` | Check clean master branches, build web and mobile, run web tests, build both Linux amd64 images locally from the exact commits and run backend and nginx checks. |
+| `python3 deploy/release.py check` | Check clean master branches, build the client workspaces, run web tests, build both Linux amd64 images locally from the exact commits and run backend and nginx checks. |
 | `python3 deploy/release.py push` | Repeat the checks, dry-run both Git pushes, push both master revisions, then verify the GitHub tips. |
 | `python3 deploy/release.py deploy` | Use only after separately verifying capacity for the same application code. Repeat the build, rehearse recovery, push, run the server's existing pull.sh, verify both checked-out commits, stream a compressed image bundle over SSH and run the checked-in activation script. |
 

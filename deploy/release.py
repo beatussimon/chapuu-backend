@@ -9,7 +9,8 @@ import subprocess
 import tempfile
 
 BACK = Path(__file__).resolve().parents[1]
-WEB = BACK.parent / "chapuu-web-frontend"
+# Local directory and GitHub slug. The existing Lightsail checkout retains its old path.
+WEB = BACK.parent / "chapuu-clients"
 ROOT = "/home/ubuntu/chapuu"
 
 

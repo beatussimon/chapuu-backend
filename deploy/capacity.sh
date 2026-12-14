@@ -51,7 +51,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=edge.test \
   -addext subjectAltName=DNS:edge.test -keyout "$t/edge/test.key" -out "$t/edge/test.pem" 2>/dev/null
 cp "$here/traefik/policies/dynamic.yml" "$t/edge/policy.yml"
 cp "$here/staging-routing.yml" "$t/edge/routing.yml"
-(cd chapuu-web-frontend && node scripts/test-receipts.cjs "$t")
+(cd chapuu-clients && node scripts/test-receipts.cjs "$t")
 img=$1
 
 docker run --rm -d --cpuset-cpus 0,2 --network "$net" \
