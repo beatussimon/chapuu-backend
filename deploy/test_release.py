@@ -136,19 +136,23 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 mock.patch.object(release, 'preflight', side_effect=lambda *_: gate('doctor')), \
                 mock.patch.object(release, 'run', side_effect=run), \
                 mock.patch.object(release, 'build'), mock.patch.object(release, 'export_tree'), \
+                mock.patch.object(release, 'check_web_image', side_effect=lambda *_: gate('web-assets')), \
                 mock.patch.object(release, 'web_tests'), \
                 mock.patch.object(release, 'publish', side_effect=lambda *_: gate('publish')):
             with self.assertRaisesRegex(RuntimeError, 'simulated failure'):
                 release.main()
         return events
 
+    def test_unservable_web_assets_stop_release_before_publish(self):
+        self.assertEqual(self.exercise('web-assets'), ['doctor', 'web-assets'])
+
     def test_failed_capacity_prevents_backup_and_publish(self):
-        self.assertEqual(self.exercise('deploy/capacity.sh'), ['doctor', 'deploy/capacity.sh'])
+        self.assertEqual(self.exercise('deploy/capacity.sh'), ['doctor', 'web-assets', 'deploy/capacity.sh'])
 
     def test_failed_restore_prevents_publish(self):
         self.assertEqual(self.exercise('deploy/backup-verify.sh'),
-                         ['doctor', 'deploy/capacity.sh', 'doctor', 'deploy/backup-verify.sh'])
+                         ['doctor', 'web-assets', 'deploy/capacity.sh', 'doctor', 'deploy/backup-verify.sh'])
 
     def test_publish_follows_verified_restore(self):
         self.assertEqual(self.exercise('publish'),
-                         ['doctor', 'deploy/capacity.sh', 'doctor', 'deploy/backup-verify.sh', 'publish'])
+                         ['doctor', 'web-assets', 'deploy/capacity.sh', 'doctor', 'deploy/backup-verify.sh', 'publish'])

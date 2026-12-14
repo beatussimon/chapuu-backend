@@ -41,6 +41,11 @@ def check(host, path, expected, method="GET", headers=None):
     )
     body = r.read()
     h.close()
+    if path.endswith(".png"):
+        assert r.headers.get_content_type() == "image/png", (host, path, "Wrong PNG type")
+        assert body.startswith(b"\x89PNG\r\n\x1a\n") and body.endswith(b"IEND\xaeB\x60\x82"), (
+            host, path, "Invalid or incomplete PNG"
+        )
     return body
 
 
@@ -48,6 +53,8 @@ for host in ("chapuu.com", "www.chapuu.com"):
     check(host, "/api/health/", [200])
     check(host, "/api/", [404])
     check(host, "/api/billing/", [404])
+    for asset in ("/logo.png", "/favicon.png"):
+        check(host, asset, [200])
     page = check(host, "/", [200])
     script = re.search(rb'<script[^>]+src="(/assets/[^"]+\.js)"', page)
     if script:

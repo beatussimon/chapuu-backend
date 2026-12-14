@@ -32,8 +32,10 @@ environment in sync. Both send a one-hour policy with includeSubDomains and
 the preload directive. This short rollout does not enroll the site in any
 browser preload list. Do not submit the domain or increase the duration
 without a separate decision after monitoring HTTPS across all subdomains.
-Release smoke checks verify one policy per HTTPS response, including static
-files and protected media. Never mount the certificate store as a policy directory.
+The local release check starts the built nginx image without external networking and
+requires both /logo.png and /favicon.png to return HTTP 200, image/png and the
+packaged PNG bytes. Release smoke checks verify both PNGs on each public hostname
+and one HSTS policy per HTTPS response, including static files and protected media. Never mount the certificate store as a policy directory.
 
 Production uses JSON for REST responses and disables both automatic route
 directories. Local debug mode retains the browsable API. Keep authorization

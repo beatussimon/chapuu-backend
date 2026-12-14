@@ -200,6 +200,30 @@ done
     print("Preflight passed. No source or services changed.", flush=True)
 
 
+def check_web_image(image):
+    # Exercise real unprivileged nginx workers, including directory traversal.
+    # Reading files as root or running nginx -t alone cannot catch HTTP 403s.
+    run("docker", "run", "--rm", "--network=none", "--entrypoint", "sh",
+        image, "-ec", r"""
+nginx -t
+nginx
+for name in logo.png favicon.png; do
+    echo "Checking nginx /$name"
+    wget -S -O /tmp/served "http://127.0.0.1/$name" 2>/tmp/headers || {
+        grep 'HTTP/' /tmp/headers >&2 || true
+        exit 1
+    }
+    grep -Eq 'HTTP/[0-9.]+ 200 ' /tmp/headers
+    grep -Eiq 'Content-Type: image/png([[:space:]]|$)' /tmp/headers
+    test -s /tmp/served
+    cmp /tmp/served "/usr/share/nginx/html/$name"
+    test "$(od -An -tx1 -N8 /tmp/served | tr -d '[:space:]')" = 89504e470d0a1a0a
+    test "$(tail -c 12 /tmp/served | od -An -tx1 | tr -d '[:space:]')" = 0000000049454e44ae426082
+done
+echo "Public PNG checks passed"
+""")
+
+
 def web_tests(root):
     tests = sorted(str(path.relative_to(root)) for path in (root / "src").rglob("*.test.*")
                    if path.suffix in {".js", ".mjs", ".cjs"})
@@ -255,10 +279,10 @@ def main():
         scratch = Path(tmp)
         for (repo, sha), tag in zip(revs.items(), images):
             build(repo, sha, tag, scratch)
+        check_web_image(images[1])
         for cmd in (["makemigrations", "--check", "--dry-run"], ["test", "--noinput"]):
             run("docker", "run", "--rm", "--network=none", "--entrypoint", "python",
                 images[0], "manage.py", *cmd)
-        run("docker", "run", "--rm", "--network=none", images[1], "nginx", "-t")
         if args.action == "check":
             return
         if args.action in ("capacity", "ship"):
