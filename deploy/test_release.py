@@ -100,6 +100,16 @@ class PullTest(unittest.TestCase):
 
 
 class ReleaseWorkflowTest(unittest.TestCase):
+    def test_web_build_keeps_shared_workspace_in_commit_context(self):
+        sha = 'f' * 40
+        scratch = Path('/tmp/release-fixture')
+        with mock.patch.object(release, 'export_tree') as export, \
+                mock.patch.object(release, 'run') as run, \
+                mock.patch.object(release, 'output', return_value='linux/amd64 ' + sha):
+            release.build(release.WEB, sha, 'test-web', scratch)
+        export.assert_called_once_with(release.WEB, sha, scratch / release.WEB.name)
+        self.assertEqual(run.call_args.args[-3:], ('-f', 'apps/web/Dockerfile.prod', '.'))
+
     def test_discovers_all_web_suites(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

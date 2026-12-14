@@ -57,9 +57,10 @@ def export_tree(repo, tree, context):
 
 def build(repo, sha, tag, scratch):
     context = scratch / repo.name
-    export_tree(repo, sha if repo == BACK else sha + ":apps/web", context)
+    export_tree(repo, sha, context)
+    dockerfile = "Dockerfile.prod" if repo == BACK else "apps/web/Dockerfile.prod"
     run("docker", "build", "--platform=linux/amd64", "--label",
-        f"org.opencontainers.image.revision={sha}", "-t", tag, "-f", "Dockerfile.prod", ".", cwd=context)
+        f"org.opencontainers.image.revision={sha}", "-t", tag, "-f", dockerfile, ".", cwd=context)
     metadata = output("docker", "image", "inspect", "--format",
                       '{{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}', tag)
     if metadata != f"linux/amd64 {sha}":
