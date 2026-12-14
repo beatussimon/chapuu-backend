@@ -258,7 +258,8 @@ def batches():
 
 
 for n in batches():
-    assert 1 <= n <= 100
+    assert 1 <= n <= 100 or n == 200
+    p95_limit = 6.5 if n == 200 else 6
     users = User.objects.bulk_create(
         [User(username=tag + "u" + str(len(expected) + i)) for i in range(n)]
     )
@@ -331,8 +332,8 @@ for n in batches():
         == total
     )
     print("reconciled", total, "remaining", stock.quantity, flush=True)
-    if any(a[0] != 201 for a in out) or p95 > 6 or p99 >= 10:
-        sys.exit("Stopped at capacity gate")
+    if any(a[0] != 201 for a in out) or p95 > p95_limit or p99 >= 10:
+        sys.exit(f"Stopped at {n} orders. Require all 201 responses, p95 <= {p95_limit}s and p99 < 10s")
     assert (
         requests.get(
             url + "/api/health/", headers=headers, timeout=5, allow_redirects=False

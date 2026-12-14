@@ -139,6 +139,6 @@ run_trial() (
       --entrypoint python "$img" bench.py "$1"
 )
 run_trial race
-run_trial 10,25,50,75,100,100,100
+run_trial 10,25,50,75,100,100,100,200,200,200
 run_trial soak
 echo "Capacity passed for $img"
