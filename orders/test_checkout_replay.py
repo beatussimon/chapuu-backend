@@ -43,6 +43,21 @@ class CheckoutReplayTests(TestCase):
             'items': [{'product': self.item.pk, 'quantity': count}],
         })
 
+    def test_minimal_item_validation_matches_writable_fields(self):
+        from orders.serializers import OrderItemSerializer
+        regular = OrderItemSerializer()
+        checkout = OrderItemSerializer(context={'checkout_id_only': True})
+        self.assertEqual(set(checkout.fields), {
+            name for name, field in regular.fields.items() if not field.read_only
+        })
+        for quantity in [0, 1, 999999, 1000000]:
+            data = {'product': self.item.pk, 'quantity': quantity, 'unit_price': 0}
+            full = OrderItemSerializer(data=data)
+            short = OrderItemSerializer(data=data, context={'checkout_id_only': True})
+            self.assertEqual(full.is_valid(), short.is_valid())
+            self.assertEqual(full.validated_data, short.validated_data)
+            self.assertEqual(full.errors, short.errors)
+
     def test_id_only_checkout_resolves_all_products_in_one_locked_query(self):
         from django.test.utils import CaptureQueriesContext
         products = [self.item] + [

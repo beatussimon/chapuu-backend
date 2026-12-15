@@ -38,6 +38,13 @@ class OrderItemSerializer(serializers.ModelSerializer):
         read_only_fields = ['is_ready', 'unit_price', 'option_summary', 'volume_saving', 'discount_amount']
         extra_kwargs = {'quantity': {'min_value': 1}}
 
+    def get_fields(self):
+        # All writable line fields are explicitly declared above. The keyed
+        # confirmation returns no item data, so skip constructing output fields.
+        if self.context.get('checkout_id_only'):
+            return deepcopy(self._declared_fields)
+        return super().get_fields()
+
     def to_representation(self, instance):
         representation = super().to_representation(instance)
         # Expose product details gracefully for rendering without breaking write validation
@@ -52,26 +59,40 @@ class OrderRescheduleRequestSerializer(serializers.ModelSerializer):
         model = OrderRescheduleRequest
         fields = ['id', 'requested_time', 'requested_start_time', 'status', 'rejection_reason', 'created_at']
 
-def checkout_rows(query):
-    """Hold catalog data stable while allowing other buyers to read the same rows."""
+def checkout_stores(pk):
+    from stores.models import Store
     if connection.vendor != 'postgresql':
-        return list(query.select_for_update())
-    from django.core.exceptions import EmptyResultSet
-    try:
-        sql, params = query.query.sql_with_params()
-    except EmptyResultSet:
-        # Settling a fully prepaid table can legitimately have no new products.
+        return list(Store.objects.select_for_update().filter(
+            pk=pk, is_active=True, billing_paused=False))
+    # Read just the order policy, not artwork, translations or profile data.
+    # Keep the shared locks through payment and stock writes.
+    return list(Store.objects.raw(
+        'SELECT id, owner_id, store_type, requires_table_for_dine_in, discount_percent, '
+        'discount_minimum, discount_starts_at, discount_ends_at FROM "stores_store" '
+        'WHERE id = %s AND is_active AND NOT billing_paused FOR SHARE', [pk]))
+
+
+def checkout_products(store, items):
+    ids = sorted({item['product_id'] for item in items})
+    if not ids:
         return []
-    return list(query.model.objects.raw(sql + ' FOR SHARE', params))
+    if connection.vendor != 'postgresql':
+        return Product.objects.select_for_update().filter(
+            pk__in=ids, store=store, is_active=True).order_by('pk')
+    return Product.objects.raw(
+        'SELECT id, store_id, name, price, volume_prices, options, requires_inventory, '
+        'requires_kitchen, estimated_prep_time_minutes, discount_percent, '
+        'discount_starts_at, discount_ends_at FROM "catalog_product" '
+        'WHERE store_id = %s AND is_active AND id = ANY(%s) ORDER BY id FOR SHARE',
+        [store.pk, ids])
 
 
 class CheckoutStoreField(serializers.Field):
     """One store read inside the same transaction as the keyed checkout."""
 
     def to_internal_value(self, value):
-        from stores.models import Store
         pk = serializers.IntegerField(min_value=1, max_value=9223372036854775807).run_validation(value)
-        rows = checkout_rows(Store.objects.filter(pk=pk, is_active=True, billing_paused=False))
+        rows = checkout_stores(pk)
         if not rows:
             raise serializers.ValidationError("This store is not accepting orders.")
         return rows[0]
@@ -349,8 +370,7 @@ class OrderSerializer(serializers.ModelSerializer):
         with transaction.atomic(savepoint=False):
             already_locked = isinstance(self.fields.get("store"), CheckoutStoreField)
             if not already_locked:
-                stores = checkout_rows(type(store).objects.filter(
-                    pk=store.pk, is_active=True, billing_paused=False))
+                stores = checkout_stores(store.pk)
                 if not stores:
                     raise serializers.ValidationError({"store": "This store is not accepting orders."})
                 store = validated_data['store'] = stores[0]
@@ -366,14 +386,7 @@ class OrderSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError('Choose an unused confirmed reservation at this restaurant.')
                 validated_data.update(table=booking.table, scheduled_time=booking.reservation_time, prep_time_option='DYNAMIC')
             # Re-read and lock catalog prices/options so they cannot change during checkout.
-            products = {
-                product.pk: product
-                for product in checkout_rows(Product.objects.filter(
-                    pk__in=[item['product_id'] for item in submitted_items],
-                    store=store,
-                    is_active=True,
-                ).order_by('pk'))
-            }
+            products = {product.pk: product for product in checkout_products(store, submitted_items)}
             processed_items = []
             # Price every line and the store promotion at one instant, after locks.
             priced_at = timezone.now()
@@ -487,7 +500,9 @@ class OrderSerializer(serializers.ModelSerializer):
         ingredient_quantities = Counter()
         ingredient_names = {}
         kitchen = [pk for pk in quantities if products[pk].requires_kitchen]
-        for recipe in RecipeIngredient.objects.filter(product_id__in=kitchen).select_related('ingredient'):
+        recipes = (RecipeIngredient.objects.filter(product_id__in=kitchen).select_related('ingredient')
+                   if kitchen else ())
+        for recipe in recipes:
             ingredient_quantities[recipe.ingredient_id] += recipe.quantity_required * quantities[recipe.product_id]
             ingredient_names[recipe.ingredient_id] = recipe.ingredient.name
 
