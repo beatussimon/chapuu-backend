@@ -15,3 +15,11 @@
 ## Normal deployment and receipt limits
 Read the backend deploy/README.md standard release section first. Run `python3 deploy/release.py doctor` then `python3 deploy/release.py ship` from the backend root on local Ubuntu. Stop on failure. Keep the legacy certificate switch off. The server gets source exclusively through its GitHub pull launcher. Only locally built compressed Docker images travel from the workstation. Never expose secrets or remove runtime data.
 All new order, reservation and seller billing receipts are processed on the client. Prefer 100–200 KB, accept smaller clear images, cap at 300,000 bytes. Keep the exact accepted file and preserve existing proofs. Verify text readability and byte integrity with synthetic data in isolated staging. Native app distribution is separate from the website.
+
+## Release verification and handoff
+
+Start by checking both master working trees and reading deploy/README.md. Local clients live in the sibling chapuu-clients repository. The existing production checkout still uses chapuu-web-frontend. Use Node 22 and a local Docker Unix socket. Confirm Playwright can launch Chromium, the SSH agent has an unlocked identity and Windows has room above the 1.5 GiB staging stop threshold. Request an unlock in the owner's own terminal if necessary. Never ask for a passphrase in chat.
+
+The standard ship run includes three 100-order bursts (p95 at most 6 seconds), three 200-order bursts (p95 at most 6.5 seconds), p99 below 10 seconds and the 30-minute sustained trial. Keep these isolated. Verify the encrypted backup and test restore before publication. Do not infer production latency from staging.
+
+Record both commit IDs, release phase and any remaining checks in the private workspace handoff. If activation may have run, compare live Git revisions, container labels and health before retrying. Recheck deploy/smoke.py on both public hosts, including logo.png and favicon.png. If a CDN response differs from the origin, identify the exact URL and seek permission before a purge. Do not purge the entire zone.
